@@ -1,0 +1,102 @@
+  /* No external requests. No fonts, no scripts, no analytics. What you see is
+     what ships — the CSP forbids anything else, so it cannot quietly change. */
+  *,*::before,*::after{box-sizing:border-box}
+  :root{
+    --paper:#f7f5ef; --ink:#1a1917; --faint:#8a857c; --rule:#ddd8cc;
+    --panel:#efece3; --mark:#7a3b16;
+    --serif:ui-serif,Georgia,"Iowan Old Style","Times New Roman",serif;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{--paper:#100f0e;--ink:#e9e5dd;--faint:#8b857a;--rule:#2b2926;--panel:#181614;--mark:#d98a55}
+  }
+  html{-webkit-text-size-adjust:100%}
+  body{margin:0;background:var(--paper);color:var(--ink);
+       font:16px/1.6 var(--mono);-webkit-font-smoothing:antialiased}
+  .wrap{max-width:56rem;margin:0 auto;padding:0 1.5rem}
+  a{color:inherit;text-decoration:none;border-bottom:1px solid var(--rule)}
+  a:hover{border-color:var(--ink)}
+
+  /* ── masthead ─────────────────────────────────────────────── */
+  .head{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:.5rem;
+        padding:1.4rem 0;border-bottom:1px solid var(--ink);
+        font-size:.7rem;letter-spacing:.14em;text-transform:uppercase;color:var(--faint)}
+  .head b{color:var(--ink);font-weight:600;letter-spacing:.2em}
+
+  h1{font:400 clamp(2rem,6vw,3.6rem)/1.06 var(--serif);letter-spacing:-.02em;
+     margin:3.5rem 0 0;max-width:16ch}
+  h1 strong{font-weight:600;box-shadow:inset 0 -.32em 0 var(--panel)}
+  .lede{max-width:54ch;color:var(--faint);margin:1.5rem 0 0;font-size:.95rem}
+  .lede em{font-style:normal;color:var(--ink)}
+
+  h2{font:400 1.05rem/1.3 var(--serif);letter-spacing:.01em;margin:0;
+     padding-bottom:.5rem;border-bottom:1px solid var(--ink)}
+  section{margin:4rem 0 0}
+  .cap{font-size:.7rem;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin:.9rem 0 0}
+  /* .cap is for one-line captions; anything that runs to a paragraph gets
+     normal case, or the page shouts at people. */
+  .note{font-size:.85rem;color:var(--faint);margin:.9rem 0 0;max-width:60ch}
+  .note code{color:var(--ink)}
+
+  /* ── ledger rows ──────────────────────────────────────────── */
+  .row{display:grid;grid-template-columns:minmax(2rem,max-content) minmax(0,1fr) auto;gap:1rem;align-items:baseline;
+       padding:.75rem 0;border-bottom:1px solid var(--rule);font-size:.85rem}
+  .row i{font-style:normal;color:var(--faint);font-size:.75rem}
+  .row s{text-decoration:none;color:var(--faint);font-size:.75rem;white-space:nowrap}
+  .row.wide{grid-template-columns:minmax(2rem,max-content) minmax(0,1fr)}
+  .row span{min-width:0;overflow-wrap:anywhere}
+  @media (max-width:34rem){ .row{grid-template-columns:minmax(2rem,max-content) minmax(0,1fr)} .row s{display:none} }
+
+  /* ── terminal transcript: shown, not described ────────────── */
+  pre{background:var(--panel);border:1px solid var(--rule);border-radius:2px;
+      padding:1rem 1.1rem;overflow-x:auto;font-size:.8rem;line-height:1.7;margin:1.1rem 0 0}
+  pre b{font-weight:600}
+  .dim{color:var(--faint)}
+  .mk{color:var(--mark)}
+  pre.one{font-size:.95rem;padding:1.1rem 1.2rem}
+
+  table{width:100%;border-collapse:collapse;margin:1.1rem 0 0;font-size:.8rem}
+  th{text-align:left;font-weight:400;color:var(--faint);font-size:.68rem;letter-spacing:.12em;
+     text-transform:uppercase;padding:0 .6rem .5rem 0;border-bottom:1px solid var(--ink)}
+  td{padding:.5rem .6rem .5rem 0;border-bottom:1px solid var(--rule);white-space:nowrap}
+  td.n{text-align:right}
+  .scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+
+  footer{margin:5rem 0 0;padding:1.5rem 0 3rem;border-top:1px solid var(--ink);
+         font-size:.75rem;color:var(--faint);display:flex;justify-content:space-between;flex-wrap:wrap;gap:.75rem}
+  @media (max-width:34rem){ h1{margin-top:2.5rem} section{margin-top:3rem} }
+
+/* CSP forbids inline style attributes, so these exist as classes. */
+.mt{margin-top:1rem}
+em.ink{font-style:normal;color:var(--ink)}
+
+/* ── olympics: struck rows stay visible — that is the point ── */
+tr.struck td{color:var(--faint)}
+tr.struck .x{text-decoration:line-through;text-decoration-thickness:1px}
+td.why{white-space:normal;font-size:.72rem;color:var(--faint);min-width:16rem}
+.rated td:first-child{font-weight:600}
+
+/* Copy affordance. `user-select: all` is the no-JS fallback: one click selects
+   the whole command, so the button is an upgrade rather than a requirement —
+   the page still works under script-src 'none' if the hash ever mismatches. */
+pre.one{position:relative;padding-right:5.5rem}
+pre.one code,pre.one{-webkit-user-select:all;user-select:all}
+button.copy{position:absolute;top:.6rem;right:.6rem;font:inherit;font-size:.7rem;
+  letter-spacing:.08em;text-transform:uppercase;color:var(--faint);background:var(--paper);
+  border:1px solid var(--rule);border-radius:2px;padding:.3em .6em;cursor:pointer;
+  -webkit-user-select:none;user-select:none}
+button.copy:hover{color:var(--ink);border-color:var(--ink)}
+
+/* Install method switch: pure CSS (no JS spend for a preference toggle),
+   the same radio+label pattern as any tabbed installer, restyled to this
+   page's sharp/muted terminal look instead of rounded pills. */
+.instswitch input[type=radio]{position:absolute;opacity:0;width:0;height:0;pointer-events:none}
+.imtabs{display:flex;gap:1.2rem;margin-top:1rem}
+.imtabs label{font-size:.7rem;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);
+  cursor:pointer;padding-bottom:.3rem;border-bottom:1px solid transparent}
+.imtabs label:hover{color:var(--ink)}
+.impanel{display:none}
+#im-npm:checked ~ .imtabs label[for=im-npm],
+#im-curl:checked ~ .imtabs label[for=im-curl]{color:var(--ink);border-bottom-color:var(--mark)}
+#im-npm:checked ~ .im-npm-panel,
+#im-curl:checked ~ .im-curl-panel{display:block}

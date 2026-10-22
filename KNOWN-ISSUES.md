@@ -1,4 +1,11 @@
-# Known issues
+# Historical alpha.1 findings
+
+This is the August 7 alpha.1 verification record, preserved for traceability;
+it is not a current assertion that all twelve defects remain in alpha.2.
+For current limitations and verification scope, read [README.md](README.md)
+and [CHANGELOG.md](CHANGELOG.md). Those documents distinguish tests from live
+model-task results, and do not claim full-night autonomy or competitive
+SWE-bench performance.
 
 Independently re-verified with executed reproductions on 2026-08-07, one agent
 per finding, against the exact tree this alpha shipped from. All twelve are

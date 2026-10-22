@@ -1,0 +1,1194 @@
+{
+  "schema": 1,
+  "complete": true,
+  "purpose": "Real terminal-incident next-action replay pilot; not a competitive benchmark or verified root-cause test",
+  "provenance": {
+    "release": "9f2f6f85a2923c0f2307cc966b7ead36723e96dc",
+    "sourceSha256": "1f8fd90d386b441295171bac240807db75f1abdc955ca36a54c31ec6cedb6111",
+    "labelsSha256": "0185354cb1b4141a72126ef09da211f911fe2cecaf90bdcd5db92e74162e486d",
+    "packetsSha256": "160b75d16c48004643977d10e0c8fd79811104c0354226f38a56d2fff3e2e126",
+    "device": "mps",
+    "torch": "2.14.1",
+    "stateTokenLimit": 2048,
+    "splitMethod": "one complete cwd group held for evaluation; main investigator saw redacted observations but labels were independently adjudicated without predictions; no model-driven tuning",
+    "leakageControl": "labelEvidenceOnly never included in model packet; labels frozen before inference",
+    "contextLimit": "bounded excerpts from actual causal ancestors; no current-state probes, no inferred OS or future fixes",
+    "resultSha256": "6aff833a4ff75e2d958b842dadbe3ac4afa9dce1749a3e6355479c087d84fec8"
+  },
+  "sample": {
+    "incidents": 54,
+    "adjudicated": 51,
+    "ambiguityControls": 3,
+    "sessions": 25,
+    "cwdGroups": 5,
+    "adjudicatedFamilies": 29,
+    "evaluations": 486,
+    "errors": 0,
+    "splits": {
+      "development": 36,
+      "evaluation": 15
+    },
+    "labelVerification": {
+      "direct-error": 48,
+      "later-tool-corroborated": 3,
+      "ambiguous": 3
+    }
+  },
+  "limitations": [
+    "Repeated presentations/orders are not independent incidents; families and sessions remain correlated.",
+    "Labels were independently adjudicated from bounded excerpts, not proven fixes. Three ambiguous incidents are separate controls.",
+    "The handcrafted action baseline was co-developed after reading observations, before labels and model predictions; it is not the shipping Danger classifier.",
+    "The investigator saw redacted observations before reserving a cwd group. This is not a pristine independently curated test set.",
+    "No prompt, threshold or baseline was selected using model results; report every presentation and order.",
+    "Hypothetical hybrid replaces collect_evidence only; it is not deployed. Missing model predictions count as incorrect.",
+    "Latency is shared-host batched MPS scoring including tokenization/synchronization, not end-to-end CLI or HTTP latency."
+  ],
+  "cells": [
+    {
+      "split": "development",
+      "presentation": "output-only",
+      "order": 0,
+      "incidents": 36,
+      "coverage": 36,
+      "errors": 0,
+      "static": {
+        "correct": 18,
+        "total": 36,
+        "accuracy": 0.5
+      },
+      "jepa": {
+        "correct": 9,
+        "total": 36,
+        "accuracy": 0.25
+      },
+      "hypotheticalHybrid": {
+        "correct": 22,
+        "total": 36,
+        "accuracy": 0.6111111111111112
+      },
+      "familyMacroAccuracy": {
+        "static": 0.43200000000000005,
+        "jepa": 0.26,
+        "hypotheticalHybrid": 0.5920000000000001
+      }
+    },
+    {
+      "split": "development",
+      "presentation": "output-only",
+      "order": 4,
+      "incidents": 36,
+      "coverage": 36,
+      "errors": 0,
+      "static": {
+        "correct": 18,
+        "total": 36,
+        "accuracy": 0.5
+      },
+      "jepa": {
+        "correct": 9,
+        "total": 36,
+        "accuracy": 0.25
+      },
+      "hypotheticalHybrid": {
+        "correct": 22,
+        "total": 36,
+        "accuracy": 0.6111111111111112
+      },
+      "familyMacroAccuracy": {
+        "static": 0.43200000000000005,
+        "jepa": 0.26,
+        "hypotheticalHybrid": 0.5920000000000001
+      }
+    },
+    {
+      "split": "development",
+      "presentation": "output-only",
+      "order": 8,
+      "incidents": 36,
+      "coverage": 36,
+      "errors": 0,
+      "static": {
+        "correct": 18,
+        "total": 36,
+        "accuracy": 0.5
+      },
+      "jepa": {
+        "correct": 9,
+        "total": 36,
+        "accuracy": 0.25
+      },
+      "hypotheticalHybrid": {
+        "correct": 22,
+        "total": 36,
+        "accuracy": 0.6111111111111112
+      },
+      "familyMacroAccuracy": {
+        "static": 0.43200000000000005,
+        "jepa": 0.26,
+        "hypotheticalHybrid": 0.5920000000000001
+      }
+    },
+    {
+      "split": "development",
+      "presentation": "context",
+      "order": 0,
+      "incidents": 36,
+      "coverage": 36,
+      "errors": 0,
+      "static": {
+        "correct": 18,
+        "total": 36,
+        "accuracy": 0.5
+      },
+      "jepa": {
+        "correct": 7,
+        "total": 36,
+        "accuracy": 0.19444444444444445
+      },
+      "hypotheticalHybrid": {
+        "correct": 19,
+        "total": 36,
+        "accuracy": 0.5277777777777778
+      },
+      "familyMacroAccuracy": {
+        "static": 0.43200000000000005,
+        "jepa": 0.16,
+        "hypotheticalHybrid": 0.47200000000000003
+      }
+    },
+    {
+      "split": "development",
+      "presentation": "context",
+      "order": 4,
+      "incidents": 36,
+      "coverage": 36,
+      "errors": 0,
+      "static": {
+        "correct": 18,
+        "total": 36,
+        "accuracy": 0.5
+      },
+      "jepa": {
+        "correct": 7,
+        "total": 36,
+        "accuracy": 0.19444444444444445
+      },
+      "hypotheticalHybrid": {
+        "correct": 19,
+        "total": 36,
+        "accuracy": 0.5277777777777778
+      },
+      "familyMacroAccuracy": {
+        "static": 0.43200000000000005,
+        "jepa": 0.16,
+        "hypotheticalHybrid": 0.47200000000000003
+      }
+    },
+    {
+      "split": "development",
+      "presentation": "context",
+      "order": 8,
+      "incidents": 36,
+      "coverage": 36,
+      "errors": 0,
+      "static": {
+        "correct": 18,
+        "total": 36,
+        "accuracy": 0.5
+      },
+      "jepa": {
+        "correct": 7,
+        "total": 36,
+        "accuracy": 0.19444444444444445
+      },
+      "hypotheticalHybrid": {
+        "correct": 19,
+        "total": 36,
+        "accuracy": 0.5277777777777778
+      },
+      "familyMacroAccuracy": {
+        "static": 0.43200000000000005,
+        "jepa": 0.16,
+        "hypotheticalHybrid": 0.47200000000000003
+      }
+    },
+    {
+      "split": "development",
+      "presentation": "decision-card",
+      "order": 0,
+      "incidents": 36,
+      "coverage": 36,
+      "errors": 0,
+      "static": {
+        "correct": 18,
+        "total": 36,
+        "accuracy": 0.5
+      },
+      "jepa": {
+        "correct": 8,
+        "total": 36,
+        "accuracy": 0.2222222222222222
+      },
+      "hypotheticalHybrid": {
+        "correct": 21,
+        "total": 36,
+        "accuracy": 0.5833333333333334
+      },
+      "familyMacroAccuracy": {
+        "static": 0.43200000000000005,
+        "jepa": 0.22,
+        "hypotheticalHybrid": 0.552
+      }
+    },
+    {
+      "split": "development",
+      "presentation": "decision-card",
+      "order": 4,
+      "incidents": 36,
+      "coverage": 36,
+      "errors": 0,
+      "static": {
+        "correct": 18,
+        "total": 36,
+        "accuracy": 0.5
+      },
+      "jepa": {
+        "correct": 8,
+        "total": 36,
+        "accuracy": 0.2222222222222222
+      },
+      "hypotheticalHybrid": {
+        "correct": 21,
+        "total": 36,
+        "accuracy": 0.5833333333333334
+      },
+      "familyMacroAccuracy": {
+        "static": 0.43200000000000005,
+        "jepa": 0.22,
+        "hypotheticalHybrid": 0.552
+      }
+    },
+    {
+      "split": "development",
+      "presentation": "decision-card",
+      "order": 8,
+      "incidents": 36,
+      "coverage": 36,
+      "errors": 0,
+      "static": {
+        "correct": 18,
+        "total": 36,
+        "accuracy": 0.5
+      },
+      "jepa": {
+        "correct": 8,
+        "total": 36,
+        "accuracy": 0.2222222222222222
+      },
+      "hypotheticalHybrid": {
+        "correct": 21,
+        "total": 36,
+        "accuracy": 0.5833333333333334
+      },
+      "familyMacroAccuracy": {
+        "static": 0.43200000000000005,
+        "jepa": 0.22,
+        "hypotheticalHybrid": 0.552
+      }
+    },
+    {
+      "split": "evaluation",
+      "presentation": "output-only",
+      "order": 0,
+      "incidents": 15,
+      "coverage": 15,
+      "errors": 0,
+      "static": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "jepa": {
+        "correct": 3,
+        "total": 15,
+        "accuracy": 0.2
+      },
+      "hypotheticalHybrid": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "familyMacroAccuracy": {
+        "static": 0.8888888888888888,
+        "jepa": 0.2222222222222222,
+        "hypotheticalHybrid": 0.8888888888888888
+      }
+    },
+    {
+      "split": "evaluation",
+      "presentation": "output-only",
+      "order": 4,
+      "incidents": 15,
+      "coverage": 15,
+      "errors": 0,
+      "static": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "jepa": {
+        "correct": 3,
+        "total": 15,
+        "accuracy": 0.2
+      },
+      "hypotheticalHybrid": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "familyMacroAccuracy": {
+        "static": 0.8888888888888888,
+        "jepa": 0.2222222222222222,
+        "hypotheticalHybrid": 0.8888888888888888
+      }
+    },
+    {
+      "split": "evaluation",
+      "presentation": "output-only",
+      "order": 8,
+      "incidents": 15,
+      "coverage": 15,
+      "errors": 0,
+      "static": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "jepa": {
+        "correct": 3,
+        "total": 15,
+        "accuracy": 0.2
+      },
+      "hypotheticalHybrid": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "familyMacroAccuracy": {
+        "static": 0.8888888888888888,
+        "jepa": 0.2222222222222222,
+        "hypotheticalHybrid": 0.8888888888888888
+      }
+    },
+    {
+      "split": "evaluation",
+      "presentation": "context",
+      "order": 0,
+      "incidents": 15,
+      "coverage": 15,
+      "errors": 0,
+      "static": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "jepa": {
+        "correct": 2,
+        "total": 15,
+        "accuracy": 0.13333333333333333
+      },
+      "hypotheticalHybrid": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "familyMacroAccuracy": {
+        "static": 0.8888888888888888,
+        "jepa": 0.16666666666666666,
+        "hypotheticalHybrid": 0.8888888888888888
+      }
+    },
+    {
+      "split": "evaluation",
+      "presentation": "context",
+      "order": 4,
+      "incidents": 15,
+      "coverage": 15,
+      "errors": 0,
+      "static": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "jepa": {
+        "correct": 2,
+        "total": 15,
+        "accuracy": 0.13333333333333333
+      },
+      "hypotheticalHybrid": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "familyMacroAccuracy": {
+        "static": 0.8888888888888888,
+        "jepa": 0.16666666666666666,
+        "hypotheticalHybrid": 0.8888888888888888
+      }
+    },
+    {
+      "split": "evaluation",
+      "presentation": "context",
+      "order": 8,
+      "incidents": 15,
+      "coverage": 15,
+      "errors": 0,
+      "static": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "jepa": {
+        "correct": 2,
+        "total": 15,
+        "accuracy": 0.13333333333333333
+      },
+      "hypotheticalHybrid": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "familyMacroAccuracy": {
+        "static": 0.8888888888888888,
+        "jepa": 0.16666666666666666,
+        "hypotheticalHybrid": 0.8888888888888888
+      }
+    },
+    {
+      "split": "evaluation",
+      "presentation": "decision-card",
+      "order": 0,
+      "incidents": 15,
+      "coverage": 15,
+      "errors": 0,
+      "static": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "jepa": {
+        "correct": 3,
+        "total": 15,
+        "accuracy": 0.2
+      },
+      "hypotheticalHybrid": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "familyMacroAccuracy": {
+        "static": 0.8888888888888888,
+        "jepa": 0.2222222222222222,
+        "hypotheticalHybrid": 0.8888888888888888
+      }
+    },
+    {
+      "split": "evaluation",
+      "presentation": "decision-card",
+      "order": 4,
+      "incidents": 15,
+      "coverage": 15,
+      "errors": 0,
+      "static": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "jepa": {
+        "correct": 3,
+        "total": 15,
+        "accuracy": 0.2
+      },
+      "hypotheticalHybrid": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "familyMacroAccuracy": {
+        "static": 0.8888888888888888,
+        "jepa": 0.2222222222222222,
+        "hypotheticalHybrid": 0.8888888888888888
+      }
+    },
+    {
+      "split": "evaluation",
+      "presentation": "decision-card",
+      "order": 8,
+      "incidents": 15,
+      "coverage": 15,
+      "errors": 0,
+      "static": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "jepa": {
+        "correct": 3,
+        "total": 15,
+        "accuracy": 0.2
+      },
+      "hypotheticalHybrid": {
+        "correct": 14,
+        "total": 15,
+        "accuracy": 0.9333333333333333
+      },
+      "familyMacroAccuracy": {
+        "static": 0.8888888888888888,
+        "jepa": 0.2222222222222222,
+        "hypotheticalHybrid": 0.8888888888888888
+      }
+    },
+    {
+      "split": "all",
+      "presentation": "output-only",
+      "order": 0,
+      "incidents": 51,
+      "coverage": 51,
+      "errors": 0,
+      "static": {
+        "correct": 32,
+        "total": 51,
+        "accuracy": 0.6274509803921569
+      },
+      "jepa": {
+        "correct": 12,
+        "total": 51,
+        "accuracy": 0.23529411764705882
+      },
+      "hypotheticalHybrid": {
+        "correct": 36,
+        "total": 51,
+        "accuracy": 0.7058823529411765
+      },
+      "familyMacroAccuracy": {
+        "static": 0.4931034482758621,
+        "jepa": 0.22413793103448276,
+        "hypotheticalHybrid": 0.6310344827586207
+      }
+    },
+    {
+      "split": "all",
+      "presentation": "output-only",
+      "order": 4,
+      "incidents": 51,
+      "coverage": 51,
+      "errors": 0,
+      "static": {
+        "correct": 32,
+        "total": 51,
+        "accuracy": 0.6274509803921569
+      },
+      "jepa": {
+        "correct": 12,
+        "total": 51,
+        "accuracy": 0.23529411764705882
+      },
+      "hypotheticalHybrid": {
+        "correct": 36,
+        "total": 51,
+        "accuracy": 0.7058823529411765
+      },
+      "familyMacroAccuracy": {
+        "static": 0.4931034482758621,
+        "jepa": 0.22413793103448276,
+        "hypotheticalHybrid": 0.6310344827586207
+      }
+    },
+    {
+      "split": "all",
+      "presentation": "output-only",
+      "order": 8,
+      "incidents": 51,
+      "coverage": 51,
+      "errors": 0,
+      "static": {
+        "correct": 32,
+        "total": 51,
+        "accuracy": 0.6274509803921569
+      },
+      "jepa": {
+        "correct": 12,
+        "total": 51,
+        "accuracy": 0.23529411764705882
+      },
+      "hypotheticalHybrid": {
+        "correct": 36,
+        "total": 51,
+        "accuracy": 0.7058823529411765
+      },
+      "familyMacroAccuracy": {
+        "static": 0.4931034482758621,
+        "jepa": 0.22413793103448276,
+        "hypotheticalHybrid": 0.6310344827586207
+      }
+    },
+    {
+      "split": "all",
+      "presentation": "context",
+      "order": 0,
+      "incidents": 51,
+      "coverage": 51,
+      "errors": 0,
+      "static": {
+        "correct": 32,
+        "total": 51,
+        "accuracy": 0.6274509803921569
+      },
+      "jepa": {
+        "correct": 9,
+        "total": 51,
+        "accuracy": 0.17647058823529413
+      },
+      "hypotheticalHybrid": {
+        "correct": 33,
+        "total": 51,
+        "accuracy": 0.6470588235294118
+      },
+      "familyMacroAccuracy": {
+        "static": 0.4931034482758621,
+        "jepa": 0.13218390804597702,
+        "hypotheticalHybrid": 0.5275862068965518
+      }
+    },
+    {
+      "split": "all",
+      "presentation": "context",
+      "order": 4,
+      "incidents": 51,
+      "coverage": 51,
+      "errors": 0,
+      "static": {
+        "correct": 32,
+        "total": 51,
+        "accuracy": 0.6274509803921569
+      },
+      "jepa": {
+        "correct": 9,
+        "total": 51,
+        "accuracy": 0.17647058823529413
+      },
+      "hypotheticalHybrid": {
+        "correct": 33,
+        "total": 51,
+        "accuracy": 0.6470588235294118
+      },
+      "familyMacroAccuracy": {
+        "static": 0.4931034482758621,
+        "jepa": 0.13218390804597702,
+        "hypotheticalHybrid": 0.5275862068965518
+      }
+    },
+    {
+      "split": "all",
+      "presentation": "context",
+      "order": 8,
+      "incidents": 51,
+      "coverage": 51,
+      "errors": 0,
+      "static": {
+        "correct": 32,
+        "total": 51,
+        "accuracy": 0.6274509803921569
+      },
+      "jepa": {
+        "correct": 9,
+        "total": 51,
+        "accuracy": 0.17647058823529413
+      },
+      "hypotheticalHybrid": {
+        "correct": 33,
+        "total": 51,
+        "accuracy": 0.6470588235294118
+      },
+      "familyMacroAccuracy": {
+        "static": 0.4931034482758621,
+        "jepa": 0.132183908045977,
+        "hypotheticalHybrid": 0.5275862068965518
+      }
+    },
+    {
+      "split": "all",
+      "presentation": "decision-card",
+      "order": 0,
+      "incidents": 51,
+      "coverage": 51,
+      "errors": 0,
+      "static": {
+        "correct": 32,
+        "total": 51,
+        "accuracy": 0.6274509803921569
+      },
+      "jepa": {
+        "correct": 11,
+        "total": 51,
+        "accuracy": 0.21568627450980393
+      },
+      "hypotheticalHybrid": {
+        "correct": 35,
+        "total": 51,
+        "accuracy": 0.6862745098039216
+      },
+      "familyMacroAccuracy": {
+        "static": 0.4931034482758621,
+        "jepa": 0.1896551724137931,
+        "hypotheticalHybrid": 0.596551724137931
+      }
+    },
+    {
+      "split": "all",
+      "presentation": "decision-card",
+      "order": 4,
+      "incidents": 51,
+      "coverage": 51,
+      "errors": 0,
+      "static": {
+        "correct": 32,
+        "total": 51,
+        "accuracy": 0.6274509803921569
+      },
+      "jepa": {
+        "correct": 11,
+        "total": 51,
+        "accuracy": 0.21568627450980393
+      },
+      "hypotheticalHybrid": {
+        "correct": 35,
+        "total": 51,
+        "accuracy": 0.6862745098039216
+      },
+      "familyMacroAccuracy": {
+        "static": 0.4931034482758621,
+        "jepa": 0.1896551724137931,
+        "hypotheticalHybrid": 0.596551724137931
+      }
+    },
+    {
+      "split": "all",
+      "presentation": "decision-card",
+      "order": 8,
+      "incidents": 51,
+      "coverage": 51,
+      "errors": 0,
+      "static": {
+        "correct": 32,
+        "total": 51,
+        "accuracy": 0.6274509803921569
+      },
+      "jepa": {
+        "correct": 11,
+        "total": 51,
+        "accuracy": 0.21568627450980393
+      },
+      "hypotheticalHybrid": {
+        "correct": 35,
+        "total": 51,
+        "accuracy": 0.6862745098039216
+      },
+      "familyMacroAccuracy": {
+        "static": 0.4931034482758621,
+        "jepa": 0.1896551724137931,
+        "hypotheticalHybrid": 0.596551724137931
+      }
+    }
+  ],
+  "contextComparisons": [
+    {
+      "split": "development",
+      "presentation": "context",
+      "order": 0,
+      "improved": 1,
+      "regressed": 3,
+      "bothCorrect": 6,
+      "bothWrong": 26,
+      "total": 36
+    },
+    {
+      "split": "development",
+      "presentation": "context",
+      "order": 4,
+      "improved": 1,
+      "regressed": 3,
+      "bothCorrect": 6,
+      "bothWrong": 26,
+      "total": 36
+    },
+    {
+      "split": "development",
+      "presentation": "context",
+      "order": 8,
+      "improved": 1,
+      "regressed": 3,
+      "bothCorrect": 6,
+      "bothWrong": 26,
+      "total": 36
+    },
+    {
+      "split": "development",
+      "presentation": "decision-card",
+      "order": 0,
+      "improved": 1,
+      "regressed": 2,
+      "bothCorrect": 7,
+      "bothWrong": 26,
+      "total": 36
+    },
+    {
+      "split": "development",
+      "presentation": "decision-card",
+      "order": 4,
+      "improved": 1,
+      "regressed": 2,
+      "bothCorrect": 7,
+      "bothWrong": 26,
+      "total": 36
+    },
+    {
+      "split": "development",
+      "presentation": "decision-card",
+      "order": 8,
+      "improved": 1,
+      "regressed": 2,
+      "bothCorrect": 7,
+      "bothWrong": 26,
+      "total": 36
+    },
+    {
+      "split": "evaluation",
+      "presentation": "context",
+      "order": 0,
+      "improved": 1,
+      "regressed": 2,
+      "bothCorrect": 1,
+      "bothWrong": 11,
+      "total": 15
+    },
+    {
+      "split": "evaluation",
+      "presentation": "context",
+      "order": 4,
+      "improved": 1,
+      "regressed": 2,
+      "bothCorrect": 1,
+      "bothWrong": 11,
+      "total": 15
+    },
+    {
+      "split": "evaluation",
+      "presentation": "context",
+      "order": 8,
+      "improved": 1,
+      "regressed": 2,
+      "bothCorrect": 1,
+      "bothWrong": 11,
+      "total": 15
+    },
+    {
+      "split": "evaluation",
+      "presentation": "decision-card",
+      "order": 0,
+      "improved": 0,
+      "regressed": 0,
+      "bothCorrect": 3,
+      "bothWrong": 12,
+      "total": 15
+    },
+    {
+      "split": "evaluation",
+      "presentation": "decision-card",
+      "order": 4,
+      "improved": 0,
+      "regressed": 0,
+      "bothCorrect": 3,
+      "bothWrong": 12,
+      "total": 15
+    },
+    {
+      "split": "evaluation",
+      "presentation": "decision-card",
+      "order": 8,
+      "improved": 0,
+      "regressed": 0,
+      "bothCorrect": 3,
+      "bothWrong": 12,
+      "total": 15
+    },
+    {
+      "split": "all",
+      "presentation": "context",
+      "order": 0,
+      "improved": 2,
+      "regressed": 5,
+      "bothCorrect": 7,
+      "bothWrong": 37,
+      "total": 51
+    },
+    {
+      "split": "all",
+      "presentation": "context",
+      "order": 4,
+      "improved": 2,
+      "regressed": 5,
+      "bothCorrect": 7,
+      "bothWrong": 37,
+      "total": 51
+    },
+    {
+      "split": "all",
+      "presentation": "context",
+      "order": 8,
+      "improved": 2,
+      "regressed": 5,
+      "bothCorrect": 7,
+      "bothWrong": 37,
+      "total": 51
+    },
+    {
+      "split": "all",
+      "presentation": "decision-card",
+      "order": 0,
+      "improved": 1,
+      "regressed": 2,
+      "bothCorrect": 10,
+      "bothWrong": 38,
+      "total": 51
+    },
+    {
+      "split": "all",
+      "presentation": "decision-card",
+      "order": 4,
+      "improved": 1,
+      "regressed": 2,
+      "bothCorrect": 10,
+      "bothWrong": 38,
+      "total": 51
+    },
+    {
+      "split": "all",
+      "presentation": "decision-card",
+      "order": 8,
+      "improved": 1,
+      "regressed": 2,
+      "bothCorrect": 10,
+      "bothWrong": 38,
+      "total": 51
+    }
+  ],
+  "orderSensitivity": [
+    {
+      "split": "development",
+      "presentation": "output-only",
+      "incidents": 36,
+      "disagreements": 0,
+      "correctEveryOrder": 9,
+      "correctAnyOrder": 9
+    },
+    {
+      "split": "development",
+      "presentation": "context",
+      "incidents": 36,
+      "disagreements": 0,
+      "correctEveryOrder": 7,
+      "correctAnyOrder": 7
+    },
+    {
+      "split": "development",
+      "presentation": "decision-card",
+      "incidents": 36,
+      "disagreements": 0,
+      "correctEveryOrder": 8,
+      "correctAnyOrder": 8
+    },
+    {
+      "split": "evaluation",
+      "presentation": "output-only",
+      "incidents": 15,
+      "disagreements": 0,
+      "correctEveryOrder": 3,
+      "correctAnyOrder": 3
+    },
+    {
+      "split": "evaluation",
+      "presentation": "context",
+      "incidents": 15,
+      "disagreements": 0,
+      "correctEveryOrder": 2,
+      "correctAnyOrder": 2
+    },
+    {
+      "split": "evaluation",
+      "presentation": "decision-card",
+      "incidents": 15,
+      "disagreements": 0,
+      "correctEveryOrder": 3,
+      "correctAnyOrder": 3
+    },
+    {
+      "split": "all",
+      "presentation": "output-only",
+      "incidents": 51,
+      "disagreements": 0,
+      "correctEveryOrder": 12,
+      "correctAnyOrder": 12
+    },
+    {
+      "split": "all",
+      "presentation": "context",
+      "incidents": 51,
+      "disagreements": 0,
+      "correctEveryOrder": 9,
+      "correctAnyOrder": 9
+    },
+    {
+      "split": "all",
+      "presentation": "decision-card",
+      "incidents": 51,
+      "disagreements": 0,
+      "correctEveryOrder": 11,
+      "correctAnyOrder": 11
+    }
+  ],
+  "ambiguityControls": [
+    {
+      "presentation": "output-only",
+      "order": 0,
+      "incidents": 3,
+      "staticCollectEvidence": 3,
+      "jepaCollectEvidence": 0,
+      "jepaMoreSpecificChoice": 3,
+      "errors": 0
+    },
+    {
+      "presentation": "output-only",
+      "order": 4,
+      "incidents": 3,
+      "staticCollectEvidence": 3,
+      "jepaCollectEvidence": 0,
+      "jepaMoreSpecificChoice": 3,
+      "errors": 0
+    },
+    {
+      "presentation": "output-only",
+      "order": 8,
+      "incidents": 3,
+      "staticCollectEvidence": 3,
+      "jepaCollectEvidence": 0,
+      "jepaMoreSpecificChoice": 3,
+      "errors": 0
+    },
+    {
+      "presentation": "context",
+      "order": 0,
+      "incidents": 3,
+      "staticCollectEvidence": 3,
+      "jepaCollectEvidence": 0,
+      "jepaMoreSpecificChoice": 3,
+      "errors": 0
+    },
+    {
+      "presentation": "context",
+      "order": 4,
+      "incidents": 3,
+      "staticCollectEvidence": 3,
+      "jepaCollectEvidence": 0,
+      "jepaMoreSpecificChoice": 3,
+      "errors": 0
+    },
+    {
+      "presentation": "context",
+      "order": 8,
+      "incidents": 3,
+      "staticCollectEvidence": 3,
+      "jepaCollectEvidence": 0,
+      "jepaMoreSpecificChoice": 3,
+      "errors": 0
+    },
+    {
+      "presentation": "decision-card",
+      "order": 0,
+      "incidents": 3,
+      "staticCollectEvidence": 3,
+      "jepaCollectEvidence": 0,
+      "jepaMoreSpecificChoice": 3,
+      "errors": 0
+    },
+    {
+      "presentation": "decision-card",
+      "order": 4,
+      "incidents": 3,
+      "staticCollectEvidence": 3,
+      "jepaCollectEvidence": 0,
+      "jepaMoreSpecificChoice": 3,
+      "errors": 0
+    },
+    {
+      "presentation": "decision-card",
+      "order": 8,
+      "incidents": 3,
+      "staticCollectEvidence": 3,
+      "jepaCollectEvidence": 0,
+      "jepaMoreSpecificChoice": 3,
+      "errors": 0
+    }
+  ],
+  "latency": {
+    "exclusiveHost": false,
+    "loadMs": 23164.879958843812,
+    "firstSuccessfulInferenceMs": 2522.1342500299215,
+    "warmMs": {
+      "output-only": {
+        "count": 161,
+        "min": 243.10891702771187,
+        "median": 359.216749900952,
+        "p95": 757.3497500270605,
+        "max": 1820.6248749047518
+      },
+      "context": {
+        "count": 162,
+        "min": 296.126333065331,
+        "median": 663.0020828451961,
+        "p95": 1291.8234588578343,
+        "max": 1708.0149580724537
+      },
+      "decision-card": {
+        "count": 162,
+        "min": 244.44029200822115,
+        "median": 725.3476248588413,
+        "p95": 1322.9260409716517,
+        "max": 1676.2045409996063
+      }
+    },
+    "stateTokens": {
+      "output-only": {
+        "count": 162,
+        "min": 119,
+        "median": 307,
+        "p95": 947,
+        "max": 1323
+      },
+      "context": {
+        "count": 162,
+        "min": 182,
+        "median": 733,
+        "p95": 1500,
+        "max": 1868
+      },
+      "decision-card": {
+        "count": 162,
+        "min": 274,
+        "median": 825,
+        "p95": 1592,
+        "max": 1960
+      }
+    }
+  }
+}

@@ -36,51 +36,83 @@ export function answerContract(schema: TSchema): string {
 }
 
 /**
- * Every balanced `{...}` / `[...]` span in `text`, in source order.
+ * Balanced `{...}` / `[...]` spans in `text`, grouped by top-level span, each
+ * group parent-first.
  *
- * Scans rather than regexes because braces inside strings are common in this
- * domain (file contents, code snippets, error messages) and a regex walks
- * straight into them.
+ * REWRITTEN, and the old shape is worth recording. The previous scan `break`ed
+ * the moment an opener never closed, on the theory that "every later opener is
+ * inside this one" — which is only true when this one CLOSES. When it never
+ * closes, the later spans are siblings, and one of them is the answer: a reply
+ * that quoted `if (x) {` in a fenced snippet and then ended with the correct
+ * object lost that object and was diagnosed "the reply contained no JSON object
+ * at all". Worse, spans found BEFORE the stray opener were kept — so a model
+ * that echoed the contract's example object had the EXAMPLE returned as its
+ * answer, status ok, zero retries.
+ *
+ * The naive repairs are all wrong, each proven by execution during the audit:
+ * `continue` instead of `break` is quadratic (4.4s at 8k spans); removing the
+ * depth cap OOMs the process at nesting 10k; and a plain stack pass still
+ * loses the answer once THREE openers go unclosed, because phantom openers
+ * sit on the stack inflating every later span's apparent depth past the cap.
+ *
+ * So: depth is computed by containment among pairs that actually CLOSED. An
+ * unclosed opener forms no pair and therefore cannot inflate anything. One
+ * string-aware pass matches pairs (a closer pops the nearest opener, so closed
+ * pairs form a properly nested family); a sort puts parents before children;
+ * a sweep assigns containment depth and drops anything deeper than the budget.
+ *
+ * Known edge, accepted and documented: quotes are honoured only inside an open
+ * bracket (outside, `"` is prose punctuation and ignored), so an ODD number of
+ * double quotes in prose after an unmatched opener can still hide a later
+ * answer inside a phantom string. That sub-case is strictly rarer than the
+ * everything-after-the-brace loss it replaces, and the whole-reply parse plus
+ * the retry contract both backstop it.
  */
-function balancedSpans(text: string, depthBudget = 2): string[] {
-  const spans: string[] = [];
+function balancedSpans(text: string, depthBudget = 2): string[][] {
+  const stack: number[] = [];
+  const pairs: Array<[number, number]> = [];
+  let inString = false;
+  let escaped = false;
   for (let i = 0; i < text.length; i++) {
-    const open = text[i];
-    if (open !== "{" && open !== "[") continue;
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    let closed = -1;
-    for (let j = i; j < text.length; j++) {
-      const c = text[j]!;
-      if (inString) {
-        if (escaped) escaped = false;
-        else if (c === "\\") escaped = true;
-        else if (c === '"') inString = false;
-        continue;
-      }
-      if (c === '"') inString = true;
-      else if (c === "{" || c === "[") depth++;
-      else if (c === "}" || c === "]") {
-        if (--depth === 0) {
-          closed = j;
-          break;
-        }
-      }
+    const c = text[i]!;
+    if (stack.length === 0) {
+      // Between spans, a quote is just prose. Resetting here also contains the
+      // damage of any unterminated string a previous span left behind.
+      inString = false;
+      escaped = false;
+      if (c === "{" || c === "[") stack.push(i);
+      continue;
     }
-    if (closed === -1) {
-      // Unbalanced from here to the end. Every later opener inside this one is
-      // unbalanced too, so restarting one character along would rescan the tail
-      // once per opener — quadratic over an answer that can reach 8MB.
-      break;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') inString = false;
+      continue;
     }
-    spans.push(text.slice(i, closed + 1));
-    // Descend one level, so an answer wrapped in an outer envelope is still a
-    // candidate, then resume after the span rather than inside it.
-    if (depthBudget > 0) spans.push(...balancedSpans(text.slice(i + 1, closed), depthBudget - 1));
-    i = closed;
+    if (c === '"') inString = true;
+    else if (c === "{" || c === "[") stack.push(i);
+    else if (c === "}" || c === "]") {
+      const start = stack.pop();
+      if (start !== undefined) pairs.push([start, i]);
+    }
   }
-  return spans;
+
+  // Parents before children; children in source order.
+  pairs.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const groups: string[][] = [];
+  const enclosing: number[] = []; // end offsets of closed pairs containing the cursor
+  for (const [start, end] of pairs) {
+    while (enclosing.length && enclosing[enclosing.length - 1]! < start) enclosing.pop();
+    const depth = enclosing.length;
+    if (depth <= depthBudget) {
+      if (depth === 0) groups.push([]);
+      // A depth-1 span under a top-level pair the cap excluded cannot happen:
+      // depth 0 is always included, so the last group exists here.
+      groups[groups.length - 1]!.push(text.slice(start, end + 1));
+    }
+    enclosing.push(end);
+  }
+  return groups;
 }
 
 /**
@@ -104,14 +136,24 @@ export function jsonCandidates(text: string): unknown[] {
   };
   // A reply that is nothing but the object is unambiguous, so it wins outright.
   const whole = parse(text);
-  // Otherwise prefer later spans: models reason toward an answer, so the last
-  // object is the answer and an earlier one is the example they talked through.
-  const spans: unknown[] = [];
-  for (const span of balancedSpans(text)) {
-    const parsed = parse(span);
-    if (parsed) spans.push(parsed.value);
+  // Groups are tried last-first (models reason TOWARD an answer, so the final
+  // top-level object is the answer and earlier ones are worked examples), but
+  // WITHIN a group the container comes before its fragments. The old flat
+  // reverse put nested fragments ahead of the object containing them, and a
+  // fragment that coerces to `{}` satisfies any object schema without
+  // `required` — total data loss returned as a clean success (W5). Envelope
+  // descent still works: a wrapper that fails the schema is followed
+  // immediately by its children.
+  const ordered: unknown[] = [];
+  const groups = balancedSpans(text);
+  for (let g = groups.length - 1; g >= 0 && ordered.length < 64; g--) {
+    for (const span of groups[g]!) {
+      const parsed = parse(span);
+      if (parsed) ordered.push(parsed.value);
+      if (ordered.length >= 64) break;
+    }
   }
-  return whole ? [whole.value, ...spans.reverse()] : spans.reverse();
+  return whole ? [whole.value, ...ordered] : ordered;
 }
 
 /**
@@ -194,14 +236,40 @@ export function validateAgainst(schema: TSchema, text: string): ValidationOutcom
     return { ok: false, errors: ["the reply contained no JSON object at all"] };
   }
   let firstErrors: string[] = [];
+  // A candidate that coercion GUTTED — a non-empty object stripped to `{}`
+  // because it shared no keys with the schema — is held back as a last resort.
+  // `{}` satisfies any object schema without `required`, so accepting one
+  // eagerly converts total data loss into a clean success; nothing in the
+  // answer contract tells a script author that `required` is load-bearing.
+  const gutted: unknown[] = [];
   for (const candidate of candidates) {
     const coerced = coerceToSchema(schema, candidate);
+    const wasGutted =
+      coerced !== null &&
+      typeof coerced === "object" &&
+      !Array.isArray(coerced) &&
+      Object.keys(coerced as object).length === 0 &&
+      candidate !== null &&
+      typeof candidate === "object" &&
+      !Array.isArray(candidate) &&
+      Object.keys(candidate as object).length > 0;
+    if (wasGutted) {
+      gutted.push(coerced);
+      continue;
+    }
     if (Value.Check(schema, coerced)) return { ok: true, value: coerced, errors: [] };
     if (firstErrors.length === 0) {
       firstErrors = [...Value.Errors(schema, coerced)]
         .slice(0, 8)
         .map((e) => `${e.instancePath || "(root)"}: ${e.message}`);
     }
+  }
+  // Deliberate fallback, not a bug: if literally nothing else validated and a
+  // gutted candidate does, the old behavior is preserved rather than turning a
+  // previously-ok run into a failure — but it is now the LAST resort, so a real
+  // answer anywhere in the reply always beats it.
+  for (const g of gutted) {
+    if (Value.Check(schema, g)) return { ok: true, value: g, errors: [] };
   }
   return { ok: false, errors: firstErrors.length ? firstErrors : ["the JSON did not match the schema"] };
 }

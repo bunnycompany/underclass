@@ -1,4 +1,8 @@
 import { spawn } from "node:child_process";
+import { activities } from "./activity.js";
+import type { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
+import { randomUUID } from "node:crypto";
 
 /** Process groups are a POSIX concept; on Windows fall back to the child alone. */
 const useProcessGroup = process.platform !== "win32";
@@ -233,11 +237,14 @@ export class SpawnUnderRunner implements AgentRunner {
       // negative number) reaches the child as prompt text instead of dying in
       // its arg parser — or worse, parsing as a real flag: a prompt of exactly
       // "--help" used to return the child's help screen as the agent's answer.
-      const argv = [this.entry, ...this.passthroughArgs, ...(task.args ?? []), "--", task.prompt];
+      // Bun consumes a -- immediately after the entry path. Reserve that one
+      // for the runtime so the final separator always reaches under's parser.
+      const runtimeSeparator = process.versions.bun ? ["--"] : [];
+      const argv = [this.entry, ...runtimeSeparator, ...this.passthroughArgs, ...(task.args ?? []), "--", task.prompt];
       const child = spawn(process.execPath, argv, {
         cwd: task.cwd,
-        env: { ...process.env, ...this.extraEnv, ...task.env },
-        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, ...this.extraEnv, ...task.env, UNDER_ACTIVITY_FD: "3" },
+        stdio: ["ignore", "pipe", "pipe", "pipe"],
         // Own process group: a timeout must take down the agent's whole tree.
         // Killing the direct child alone leaves its bash grandchildren running
         // and still writing into the worktree we are about to report on.
@@ -258,6 +265,7 @@ export class SpawnUnderRunner implements AgentRunner {
       let exited = false;
       let done = false;
       let escalation: NodeJS.Timeout | null = null;
+      let cancelled = false;
       const terminate = () => {
         kill("SIGTERM");
         // Escalate if the agent ignores SIGTERM — and keep the EARLIEST
@@ -274,6 +282,45 @@ export class SpawnUnderRunner implements AgentRunner {
           escalation.unref();
         }
       };
+      const activityId = randomUUID();
+      activities.start(activityId, task.branch, task.prompt, () => {
+        if (exited || done) return;
+        cancelled = true;
+        terminate();
+      });
+      // Structured progress is separate from stdout (the workflow answer) and
+      // stderr (diagnostics). Bound frames and ignore invalid/oversized input.
+      const progress = child.stdio[3] as Readable | null;
+      const decoder = new StringDecoder("utf8");
+      let pendingProgress = "";
+      let droppingFrame = false;
+      let lastChildProgress = 0;
+      progress?.on("data", (chunk: Buffer) => {
+        pendingProgress += decoder.write(chunk);
+        let newline: number;
+        while ((newline = pendingProgress.indexOf("\n")) >= 0) {
+          const line = pendingProgress.slice(0, newline);
+          pendingProgress = pendingProgress.slice(newline + 1);
+          if (!droppingFrame && line.length < 64 * 1024) {
+            try {
+              const frame = JSON.parse(line);
+              if (!frame || typeof frame !== "object" || Array.isArray(frame)) continue;
+              activities.update(activityId, frame);
+              // Piped answers are buffered to preserve structured output. Real
+              // thinking/text/tool progress still arrives on fd 3; ignoring it
+              // falsely kills a healthy model with quiet stdout/stderr. Replayed
+              // snapshots and malformed/future timestamps are not progress.
+              if (["starting", "waiting", "prefilling", "thinking", "preparing", "writing", "tool", "retrying", "compacting"].includes(frame.phase) &&
+                  Number.isFinite(frame.lastProgress) && frame.lastProgress > lastChildProgress && frame.lastProgress <= Date.now()) {
+                lastChildProgress = frame.lastProgress;
+                armStall();
+              }
+            } catch { /* invalid observation */ }
+          }
+          droppingFrame = false;
+        }
+        if (pendingProgress.length > 64 * 1024) { pendingProgress = ""; droppingFrame = true; }
+      });
       const timeoutMs = task.timeoutMs ?? this.timeoutMs;
       const timer = timeoutMs
         ? setTimeout(() => {
@@ -281,8 +328,8 @@ export class SpawnUnderRunner implements AgentRunner {
             terminate();
           }, timeoutMs)
         : null;
-      // The watchdog rearms on every byte from either pipe: output is the
-      // liveness signal, so only a whole window of total silence is a stall.
+      // The watchdog rearms on stdout/stderr bytes or advancing structured
+      // child activity: a whole window without either is a stall.
       // This is the distinction the wall clock cannot make — it kills a child
       // that is slow because the endpoint is saturated just as readily as a
       // wedged one, while a child still streaming tokens is alive no matter
@@ -309,6 +356,7 @@ export class SpawnUnderRunner implements AgentRunner {
       child.stdout?.on("data", (chunk: Buffer) => {
         armStall();
         const s = chunk.toString();
+        activities.update(activityId, { tail: (activities.entries.get(activityId)?.tail ?? "") + s });
         outBytes += s.length;
         // Keep the head and a rolling tail: a looping agent must not grow the
         // orchestrator's heap, and the middle of a loop is the worthless part.
@@ -346,24 +394,40 @@ export class SpawnUnderRunner implements AgentRunner {
         // been captured by this point.
         child.stdout?.destroy();
         child.stderr?.destroy();
+        progress?.destroy();
+        activities.end(activityId, cancelled ? "cancelled" : code === 0 && !timedOut && !stalled ? "done" : "failed");
         const truncated = outBytes > MAX_CAPTURE;
         const text = (truncated ? `${head}\n…[${outBytes - MAX_CAPTURE} chars dropped]…\n${tail}` : head + tail).trim();
-        if (code === 0) resolve({ text, stderr: stderrTail.trim(), truncated });
-        else if (timedOut) reject(new Error(`agent timed out after ${Math.round(timeoutMs! / 1000)}s`));
+        const partialResult: RunResult = { text, stderr: stderrTail.trim(), truncated };
+        if (cancelled) reject(new Error("agent cancelled by user"));
+        else if (timedOut) {
+          const error = new Error(`agent timed out after ${Math.round(timeoutMs! / 1000)}s`);
+          Object.assign(error, { partialResult });
+          reject(error);
+        }
         // Ordered so the wall clock wins when both guards fired: the outer
         // budget expiring is the stronger claim about a child that was also
-        // silent. Either flag must beat the generic exit-code message — the
-        // kill is what made the child exit non-zero.
-        else if (stalled) reject(new Error(`agent stalled: no output for ${Math.round(stallMs! / 1000)}s`));
+        // silent. Either flag beats the exit code, including a child that
+        // handles SIGTERM by exiting zero.
+        else if (stalled) {
+          const error = new Error(`agent stalled: no output for ${Math.round(stallMs! / 1000)}s`);
+          Object.assign(error, { partialResult });
+          reject(error);
+        }
+        else if (code === 0) resolve({ text, stderr: stderrTail.trim(), truncated });
         else {
           const why = diagnosis(stderrTail);
-          reject(new Error(`agent exited with code ${code}${why ? `: ${why}` : ""}`));
+          const error = new Error(`agent exited with code ${code}${why ? `: ${why}` : ""}`);
+          Object.assign(error, { partialResult });
+          reject(error);
         }
       };
       child.on("error", (err) => {
         if (done) return;
         done = true;
         settle();
+        progress?.destroy();
+        activities.end(activityId, "failed");
         reject(err);
       });
       // 'close' means every pipe hit EOF, so the answer is whole — but a
@@ -376,7 +440,7 @@ export class SpawnUnderRunner implements AgentRunner {
         // The group leader is gone but its group can still hold survivors, and
         // the pid stops being a safe group id once it is reaped — sweep now
         // rather than from the escalation timer.
-        if (timedOut || stalled) kill("SIGKILL");
+        if (timedOut || stalled || cancelled) kill("SIGKILL");
         exited = true;
         // Disarm here, not in finish(). finish() can be up to DRAIN_GRACE_MS
         // away, and a timer landing in that window fires on an already-reaped

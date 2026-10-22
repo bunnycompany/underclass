@@ -1,0 +1,10 @@
+# Not served on permanent.sh. wrangler reads this like a .gitignore for uploads.
+wrangler.jsonc
+README.md
+directions.html
+draft-b.html
+deploy.sh
+worker.mjs
+worker-configuration.d.ts
+*.test.mjs
+.wrangler/

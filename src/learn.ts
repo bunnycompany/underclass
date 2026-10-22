@@ -2,19 +2,14 @@ import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { underDir } from "./config.js";
 import { readRuns, type RunRecord } from "./telemetry.js";
-import type { ModelMap, ModelMapEntry } from "./model-map.js";
+import type { ModelMap, ModelMapEntry, ModelRunObservations } from "./model-map.js";
+import { COMPLETIONS, type RunEvidence } from "./run-evidence.js";
 
 /**
- * Derive model-map verdicts from recorded runs.
- *
- * The map is `under`'s cached knowledge about its environment — which models
- * work, which need blunt prompting, which tier a task belongs in. Hand-written,
- * it rots. This turns accumulated run history into proposed edits, so the map
- * converges on how the fleet actually behaves for this user's kind of work.
- *
- * Proposals are conservative and always shown before they are applied: a wrong
- * verdict silently misroutes every future run, so the bar for asserting one is
- * repeated evidence, not a single bad night.
+ * Summarize recorded observations without inventing causal routing verdicts.
+ * A no-tool reply may be correct, an abort may be the user's choice, and input
+ * tokens are accumulated across requests. None establishes a model's quality,
+ * context capacity, or need for stronger prompting. Keep manual judgments intact.
  */
 export interface Proposal {
   key: string;
@@ -25,6 +20,19 @@ export interface Proposal {
 }
 
 const MIN_SUPPORT = 3;
+
+function validRun(r: RunRecord): boolean {
+  return !!r && typeof r.provider === "string" && typeof r.model === "string"
+    && ["ok", "error", "aborted"].includes(r.outcome)
+    && Number.isSafeInteger(r.toolCalls) && r.toolCalls >= 0;
+}
+
+function evidence(r: RunRecord): RunEvidence | undefined {
+  const e = r.evidence;
+  return e?.version === 1 && COMPLETIONS.includes(e.completion)
+    && Array.isArray(e.enabledToolsAtEnd) && e.enabledToolsAtEnd.every(t => typeof t === "string")
+    ? e : undefined;
+}
 
 function groupBy<T>(items: T[], key: (t: T) => string): Map<string, T[]> {
   const out = new Map<string, T[]>();
@@ -39,71 +47,75 @@ function groupBy<T>(items: T[], key: (t: T) => string): Map<string, T[]> {
 
 export function analyze(runs: RunRecord[]): Proposal[] {
   const proposals: Proposal[] = [];
-  const byModel = groupBy(runs, (r) => `${r.provider}/${r.model}`);
+  const byModel = groupBy(runs.filter(validRun), (r) => `${r.provider}/${r.model}`);
 
   for (const [key, rs] of byModel) {
     if (rs.length < MIN_SUPPORT) continue;
 
-    const failures = rs.filter((r) => r.outcome !== "ok");
-    const failureRate = failures.length / rs.length;
-
-    // A model that mostly fails is worth flagging, but only once there is
-    // enough history that it isn't just a server that was down for an hour.
-    if (failureRate > 0.5) {
-      proposals.push({
-        key,
-        change: { avoid: true },
-        reason: `${failures.length}/${rs.length} runs failed or aborted`,
-        support: rs.length,
-      });
+    const observations: ModelRunObservations = {
+      version: 1,
+      attribution: "final-selected-model",
+      runs: rs.length,
+      recordedOutcomes: { ok: 0, error: 0, aborted: 0 },
+      turnsWithToolCalls: 0,
+      turnsWithoutToolCalls: 0,
+      evidenceRuns: 0,
+      completions: { "response-finished": 0, interrupted: 0, truncated: 0, failed: 0, unknown: 0 },
+      enabledToolSetsAtEnd: [],
+      finalEndpoints: [],
+      unknownFinalEndpointRuns: 0,
+    };
+    const toolSets = new Map<string, number>();
+    const endpoints = new Map<string, number>();
+    for (const r of rs) {
+      observations.recordedOutcomes[r.outcome]++;
+      if (r.toolCalls > 0) observations.turnsWithToolCalls++;
+      else observations.turnsWithoutToolCalls++;
+      const e = evidence(r);
+      observations.completions[e?.completion ?? "unknown"]++;
+      if (e) {
+        observations.evidenceRuns++;
+        const toolSet = JSON.stringify([...new Set(e.enabledToolsAtEnd)].sort());
+        toolSets.set(toolSet, (toolSets.get(toolSet) ?? 0) + 1);
+        const peak = e.maxObservedRequestInputTokens;
+        if (e.messageScope === "visible-turn" && typeof peak === "number" && Number.isSafeInteger(peak) && peak > 0) {
+          observations.maxObservedRequestInputTokens = Math.max(observations.maxObservedRequestInputTokens ?? 0, peak);
+        }
+      }
+      if (e?.finalEndpointFingerprint && /^sha256:[a-f0-9]{64}$/.test(e.finalEndpointFingerprint)) {
+        endpoints.set(e.finalEndpointFingerprint, (endpoints.get(e.finalEndpointFingerprint) ?? 0) + 1);
+      } else observations.unknownFinalEndpointRuns++;
     }
-
-    // Never calling a tool across several successful runs is the signature of a
-    // model that answers in prose instead of acting — the exact failure the
-    // imperative prompt boost exists to correct.
-    const succeeded = rs.filter((r) => r.outcome === "ok");
-    if (succeeded.length >= MIN_SUPPORT && succeeded.every((r) => r.toolCalls === 0)) {
-      proposals.push({
-        key,
-        change: { traits: ["needs-imperative-prompts"] },
-        reason: `${succeeded.length} successful runs, none of which called a tool`,
-        support: succeeded.length,
-      });
-    }
-
-    // Context ceilings show up as a cluster of failures whose inputs are all
-    // larger than anything that ever succeeded.
-    const okMax = Math.max(0, ...succeeded.map((r) => r.tokensIn));
-    const failMin = failures.length ? Math.min(...failures.map((r) => r.tokensIn).filter((n) => n > 0)) : 0;
-    if (failures.length >= MIN_SUPPORT && okMax > 0 && failMin > okMax) {
-      proposals.push({
-        key,
-        change: { servedContext: okMax },
-        reason: `all failures used ≥${failMin} input tokens; largest success was ${okMax}`,
-        support: failures.length,
-      });
-    }
+    observations.enabledToolSetsAtEnd = [...toolSets].sort(([a], [b]) => a.localeCompare(b))
+      .map(([tools, count]) => ({ tools: JSON.parse(tools), runs: count }));
+    observations.finalEndpoints = [...endpoints].sort(([a], [b]) => a.localeCompare(b))
+      .map(([fingerprint, count]) => ({ fingerprint, runs: count }));
+    proposals.push({
+      key,
+      change: { observations },
+      reason: `${rs.length} recorded turns; ${observations.evidenceRuns} with completion/tool evidence. ` +
+        "Final-model grouping may include fallback attempts. No verified task-success or capability verdict.",
+      support: rs.length,
+    });
   }
 
   return proposals;
 }
 
-/** Routing calibration: tiers whose runs systematically fail are mis-sized. */
+/** Report tier observations, not an unsupported diagnosis of model size. */
 export function analyzeRouting(runs: RunRecord[]): string[] {
   const notes: string[] = [];
   const byTier = groupBy(
-    runs.filter((r) => r.tier),
+    runs.filter((r) => validRun(r) && r.tier),
     (r) => r.tier!,
   );
   for (const [tier, rs] of byTier) {
     if (rs.length < MIN_SUPPORT) continue;
-    const failed = rs.filter((r) => r.outcome !== "ok").length;
-    if (failed / rs.length > 0.5) {
-      notes.push(
-        `tier '${tier}': ${failed}/${rs.length} runs failed — the model mapped to it is likely too small ` +
-          `for the work being routed there, or needs a reduced toolset.`,
-      );
-    }
+    const failed = rs.filter((r) => r.outcome === "error").length;
+    const aborted = rs.filter((r) => r.outcome === "aborted").length;
+    const unknown = rs.filter((r) => !evidence(r)).length;
+    notes.push(`tier '${tier}': ${rs.length} recorded turns, ${failed} errors, ${aborted} aborts, ` +
+      `${unknown} without completion/tool evidence. These counts do not establish model size or task success.`);
   }
   return notes;
 }
@@ -113,6 +125,7 @@ function mapPath(): string {
 }
 
 export function applyProposals(proposals: Proposal[]): number {
+  if (!proposals.length) return 0;
   const path = mapPath();
   const map: ModelMap = existsSync(path)
     ? (JSON.parse(readFileSync(path, "utf8")) as ModelMap)
@@ -126,12 +139,16 @@ export function applyProposals(proposals: Proposal[]): number {
     if (p.change.traits) {
       merged.traits = [...new Set([...(existing.traits ?? []), ...p.change.traits])];
     }
-    const stamp = `learned ${new Date().toISOString().slice(0, 10)}: ${p.reason}`;
-    merged.notes = existing.notes ? `${existing.notes}; ${stamp}` : stamp;
+    // A refreshed observation snapshot must not repeatedly append to manual notes.
+    if (Object.keys(p.change).some(key => key !== "observations")) {
+      const stamp = `learned ${new Date().toISOString().slice(0, 10)}: ${p.reason}`;
+      merged.notes = existing.notes ? `${existing.notes}; ${stamp}` : stamp;
+    }
+    if (JSON.stringify(existing) === JSON.stringify(merged)) continue;
     map.models[p.key] = merged;
     applied++;
   }
-  writeFileSync(path, JSON.stringify(map, null, 2) + "\n", { mode: 0o600 });
+  if (applied) writeFileSync(path, JSON.stringify(map, null, 2) + "\n", { mode: 0o600 });
   return applied;
 }
 

@@ -1,0 +1,3 @@
+# `curl -fsSL https://permanent.sh/install | sh` — 200 = rewrite, so the one
+# file install.sh is served at both paths and nothing can drift.
+/install /install.sh 200

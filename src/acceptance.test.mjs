@@ -61,7 +61,15 @@ function under(args, opts = {}) {
     encoding: "utf8",
     timeout: opts.timeout ?? 30_000,
     cwd: opts.cwd ?? process.cwd(),
-    env: { ...process.env, ...(opts.env ?? {}) },
+    // UNDER_NO_TELEMETRY by default: these children are real `under` runs, and
+    // without it every suite execution appended fixture records (model "x",
+    // "mock-model") to the DEVELOPER'S own ~/.underclass/runs.jsonl — live-
+    // caught when the hub's "favorite model" tile was audited and test junk
+    // ranked among real models. learn.ts reads that file to propose verdicts,
+    // so the pollution wasn't even cosmetic. opts.env can still override (the
+    // telemetry test E3 doesn't need to — it tests telemetry.js in-process
+    // with its own HOME).
+    env: { UNDER_NO_TELEMETRY: "1", ...process.env, ...(opts.env ?? {}) },
     input: opts.input,
   });
   return { status: res.status, out: `${res.stdout ?? ""}${res.stderr ?? ""}` };
@@ -248,7 +256,7 @@ check("E3", "telemetry stays local and honours its opt-out", async () => {
   }
 });
 
-check("E2", "learn refuses to assert a verdict without repeated evidence", async () => {
+check("E2", "learn summarizes repeated observations without causal verdicts", async () => {
   const learn = await import(join(HERE, "..", "dist", "learn.js"));
   const one = [{ provider: "p", model: "m", outcome: "error", tokensIn: 10, toolCalls: 0, tools: [] }];
   assert(learn.analyze(one).length === 0, "a single run produced a verdict");
@@ -261,7 +269,9 @@ check("E2", "learn refuses to assert a verdict without repeated evidence", async
     tools: [],
   }));
   const proposals = learn.analyze(many);
-  assert(proposals.some((p) => p.change.avoid), "repeated failure did not produce an avoid verdict");
+  assert(proposals.some((p) => p.change.observations?.runs === 4), "repeated observations were not summarized");
+  assert(proposals.every((p) => Object.keys(p.change).every((key) => key === "observations")),
+    "run counts alone produced an unsupported routing verdict");
 });
 
 // ---------------------------------------------------------------- report

@@ -100,6 +100,53 @@ await test("slow-but-chatty child outlives its stall window", async () => {
   assert(result.text === "x".repeat(15), `output not intact: ${JSON.stringify(result.text)}`);
 });
 
+// ---- structured output stays buffered, but activity is still liveness ----
+await test("advancing activity keeps a buffered JSON answer alive without contaminating stdout", async () => {
+  const dir = tmp("under-progress-");
+  const entry = join(dir, "progress.mjs");
+  writeFileSync(entry, `import { writeSync } from "node:fs";
+let n = 0;
+const timer = setInterval(() => {
+  writeSync(3, JSON.stringify({ phase: "thinking", lastProgress: Date.now(), tokens: ++n }) + "\\n");
+  if (n === 15) { clearInterval(timer); process.stdout.write('{"answer":"intact"}'); }
+}, 100);
+`);
+  const result = await new SpawnUnderRunner({ entry, stallMs: 500, timeoutMs: 4000 })
+    .run({ prompt: "x", cwd: dir, branch: "b" });
+  assert(result.text === '{"answer":"intact"}', `output not intact: ${JSON.stringify(result.text)}`);
+});
+
+for (const kind of ["duplicate", "invalid", "future"]) {
+  await test(`${kind} activity frames do not postpone a stall`, async () => {
+    const dir = tmp("under-progress-stall-");
+    const entry = join(dir, "heartbeat.mjs");
+    writeFileSync(entry, `import { writeSync } from "node:fs";
+const frame = ${JSON.stringify(kind)} === "duplicate"
+  ? JSON.stringify({ phase: "thinking", lastProgress: Date.now(), tokens: 1 }) + "\\n"
+  : ${JSON.stringify(kind)} === "future"
+  ? JSON.stringify({ phase: "thinking", lastProgress: Date.now() + 60000, tokens: 1 }) + "\\n"
+  : 'null\\n{"phase":"thinking","lastProgress":"not-a-number"}\\n';
+setInterval(() => writeSync(3, frame), 100);
+`);
+    const started = Date.now();
+    const error = await new SpawnUnderRunner({ entry, stallMs: 500, timeoutMs: 4000 })
+      .run({ prompt: "x", cwd: dir, branch: "b" }).then(() => null, e => e);
+    assert(error && /stalled/.test(error.message), `expected stall, got ${error?.message}`);
+    assert(Date.now() - started < 2500, "heartbeat postponed the stall");
+  });
+}
+
+await test("advancing activity cannot extend the wall deadline", async () => {
+  const dir = tmp("under-progress-deadline-");
+  const entry = join(dir, "progress.mjs");
+  writeFileSync(entry, `import { writeSync } from "node:fs";
+setInterval(() => writeSync(3, JSON.stringify({ phase: "thinking", lastProgress: Date.now() }) + "\\n"), 50);
+`);
+  const error = await new SpawnUnderRunner({ entry, stallMs: 500, timeoutMs: 1200 })
+    .run({ prompt: "x", cwd: dir, branch: "b" }).then(() => null, e => e);
+  assert(error && /timed out/.test(error.message), `expected wall deadline, got ${error?.message}`);
+});
+
 // ---- the two kill causes must stay distinguishable in reports ----
 await test("timeout and stall report distinct causes", async () => {
   const dir = tmp("under-causes-");
@@ -112,6 +159,34 @@ await test("timeout and stall report distinct causes", async () => {
   assert(err && /timed out after \d+s/.test(err.message), `expected the timeout, got ${err && err.message}`);
   assert(!/stalled/.test(err.message), `timeout must not read as a stall: ${err.message}`);
 });
+
+await test("timed-out child errors preserve bounded partial stdout and stderr", async () => {
+  const dir = tmp("under-partial-timeout-");
+  const entry = join(dir, "partial.mjs");
+  writeFileSync(entry,
+    `process.stdout.write("source-map: src/module.py:42\\n");\n` +
+    `process.stderr.write("child still investigating\\n");\n` +
+    `setInterval(() => {}, 1000);\n`);
+  const err = await new SpawnUnderRunner({ entry, timeoutMs: 500 })
+    .run({ prompt: "x", cwd: dir, branch: "b" })
+    .then(() => null, (e) => e);
+  assert(err && /timed out/.test(err.message), `expected timeout, got ${err && err.message}`);
+  assert(/source-map: src\/module\.py:42/.test(err.partialResult?.text ?? ""), "partial stdout was not preserved");
+  assert(/child still investigating/.test(err.partialResult?.stderr ?? ""), "partial stderr was not preserved");
+});
+
+// ---- a graceful shutdown cannot turn a watchdog termination into success ----
+for (const guard of ["stall", "timeout"]) {
+  await test(`${guard} remains a failure when the child handles SIGTERM with exit zero`, async () => {
+    const dir = tmp("under-zero-on-stop-");
+    const entry = join(dir, "zero.mjs");
+    writeFileSync(entry, `process.on("SIGTERM", () => process.exit(0));\nsetInterval(() => {}, 1000);\n`);
+    const error = await new SpawnUnderRunner({ entry, ...(guard === "stall" ? { stallMs: 500 } : { timeoutMs: 500 }) })
+      .run({ prompt: "x", cwd: dir, branch: "b" }).then(() => null, e => e);
+    assert(error && (guard === "stall" ? /stalled/ : /timed out/).test(error.message),
+      `expected ${guard} failure, got ${error?.message ?? "success"}`);
+  });
+}
 
 // ---- early output must not immunize a child that wedges afterwards ----
 await test("child that goes quiet after early output is still caught", async () => {

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { searchLines } from "./search-runner.js";
 
 /**
  * Lightweight symbol index built via ripgrep.
@@ -16,31 +16,33 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function rg(args: string[], cwd: string): string {
-  try {
-    return execFileSync("rg", [...args, "."], {
-      cwd,
-      encoding: "utf8",
-      maxBuffer: 10 * 1024 * 1024,
-      timeout: 5000,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  } catch (err) {
-    // rg exits 1 on "no matches" (stdout empty) — treat other failures as empty too
-    const e = err as { stdout?: string };
-    return e.stdout ?? "";
-  }
+function stripGroup(s: string): string {
+  const value = s.trim();
+  const close: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+  return close[value[0]] === value.at(-1) && value.length > 1 ? value.slice(1, -1).trim() : value;
 }
 
-class SymbolIndex {
+export class SymbolIndex {
   private cache = new Map<string, { at: number; symbols: SymbolLocation[] }>();
+
+  constructor(private readonly search: typeof searchLines = searchLines) {}
+
+  private searchOutput(pattern: string, cwd: string, glob?: string): string {
+    const result = this.search(pattern, cwd, glob);
+    if (result.error) throw new Error(result.error);
+    return result.output;
+  }
 
   private parseSymbols(output: string): SymbolLocation[] {
     const symbols: SymbolLocation[] = [];
+    const seen = new Set<string>();
     for (const line of output.split("\n")) {
       if (!line.trim()) continue;
       const match = line.match(/^([^:]+):(\d+):(.*)/);
       if (match) {
+        const key = `${match[1]}:${match[2]}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
         symbols.push({
           file: match[1]!,
           line: parseInt(match[2]!, 10),
@@ -64,17 +66,31 @@ class SymbolIndex {
     const hit = this.cached(cacheKey);
     if (hit) return hit;
 
-    const sym = escapeRe(symbol);
-    const patterns = [
-      `^\\s*(export\\s+)?(default\\s+)?(async\\s+)?(function|def|class|interface|struct|enum|type)\\s+${sym}\\b`,
-      `^\\s*(export\\s+)?(const|let|var)\\s+${sym}\\s*[:=]`,
-      `^\\s*${sym}\\s*[:=]\\s*(async\\s+)?(function|class|\\(|=>|\\{)`,
-    ];
+    // repo_search advertises `|`-separated exact names for batched definition
+    // lookups. Escape each name independently: escaping the whole query makes
+    // the pipe literal, so the documented multi-symbol call always misses.
+    // Models commonly include the declaration keyword or group the alternation
+    // as `class (Foo|Bar)`; normalize those wrappers before literal matching.
+    const batch = stripGroup(symbol.trim().replace(
+      /^(?:class|def|function|interface|struct|enum|type|const|let|var)\s+\((.*)\)$/s,
+      "$1",
+    ));
+    const names = [...new Set(batch.split("|").map((name) => stripGroup(name.trim()
+      .replace(/^(?:class|def|function|interface|struct|enum|type|const|let|var)\s+/, "")
+      )).filter(Boolean))];
 
     let output = "";
-    for (const pattern of patterns) {
-      const globArgs = glob ? ["--glob", glob] : [];
-      output += rg(["-n", "-e", pattern, ...globArgs], cwd);
+    if (names.length) {
+      // Three repository scans for the whole batch, not three scans per name.
+      // A capturing group works in both ripgrep and grep -E; each alternative
+      // remains escaped literally and no value passes through a shell.
+      const sym = `(${names.map(escapeRe).join("|")})`;
+      const patterns = [
+        `^\\s*(export\\s+)?(default\\s+)?(async\\s+)?(function|def|class|interface|struct|enum|type)\\s+${sym}\\b`,
+        `^\\s*(export\\s+)?(const|let|var)\\s+${sym}\\s*[:=]`,
+        `^\\s*${sym}\\s*[:=]\\s*(async\\s+)?(function|class|\\(|=>|\\{)`,
+      ];
+      for (const pattern of patterns) output += this.searchOutput(pattern, cwd, glob);
     }
 
     const symbols = this.parseSymbols(output);
@@ -90,8 +106,7 @@ class SymbolIndex {
 
     const sym = escapeRe(symbol);
     const pattern = `\\b${sym}\\s*\\(|\\b${sym}\\s*\\.|\\b${sym}\\s*[,\\)\\]]`;
-    const globArgs = glob ? ["--glob", glob] : [];
-    const output = rg(["-n", "-e", pattern, ...globArgs], cwd);
+    const output = this.searchOutput(pattern, cwd, glob);
 
     const allLines = this.parseSymbols(output);
     const definitions = new Set(

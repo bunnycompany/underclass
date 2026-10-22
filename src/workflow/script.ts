@@ -194,11 +194,12 @@ export function toFunctionBody(source: string): string {
 /** Execute a script body against a set of hooks and return whatever it returns. */
 export async function executeScript(source: string, hooks: WorkflowHooks): Promise<unknown> {
   const body = toFunctionBody(source);
+  const names: Array<keyof WorkflowHooks> = ["agent", "parallel", "pipeline", "phase", "log", "args", "budget", "agentWithRecord", "fail"];
   let fn: (...args: unknown[]) => Promise<unknown>;
   try {
-    fn = new AsyncFunction("agent", "parallel", "pipeline", "phase", "log", "args", "budget", body);
+    fn = new AsyncFunction(...names, body);
   } catch (err) {
     throw new Error(`workflow script failed to parse: ${err instanceof Error ? err.message : String(err)}`);
   }
-  return fn(hooks.agent, hooks.parallel, hooks.pipeline, hooks.phase, hooks.log, hooks.args, hooks.budget);
+  return fn(...names.map((name) => hooks[name]));
 }

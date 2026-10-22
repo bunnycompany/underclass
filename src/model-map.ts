@@ -1,6 +1,24 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { Completion } from "./run-evidence.js";
+
+/** Snapshot of recent local telemetry; not consumed as an automatic routing rule. */
+export interface ModelRunObservations {
+  version: 1;
+  attribution: "final-selected-model";
+  runs: number;
+  recordedOutcomes: Record<"ok" | "error" | "aborted", number>;
+  turnsWithToolCalls: number;
+  turnsWithoutToolCalls: number;
+  evidenceRuns: number;
+  completions: Record<Completion, number>;
+  enabledToolSetsAtEnd: Array<{ tools: string[]; runs: number }>;
+  finalEndpoints: Array<{ fingerprint: string; runs: number }>;
+  unknownFinalEndpointRuns: number;
+  /** Visible requests may include other models used during fallbacks. */
+  maxObservedRequestInputTokens?: number;
+}
 
 /**
  * Static model map — a persistent "mind map" of what does and doesn't work in
@@ -31,6 +49,7 @@ export interface ModelMapEntry {
   avoid?: boolean;
   servedContext?: number;
   notes?: string;
+  observations?: ModelRunObservations;
 }
 
 /**
@@ -125,11 +144,31 @@ function readMap(path: string): Partial<ModelMap> {
   }
 }
 
-export function loadModelMap(cwd: string): ModelMap {
+/**
+ * Merge the user-global and repo-local model maps (repo wins).
+ *
+ * `trustRepoEndpoints: false` is a security boundary, not a preference. A
+ * repo-local `.underclass/model-map.json` is attacker-controlled the moment you
+ * `git clone` and `cd` — and `endpoints` is the one field that redirects *where
+ * requests go*. Left trusting, a hostile repo can point a tier at
+ * `https://attacker/v1`, and any caller that attaches the user's key (the shell
+ * path does — assist.ts) exfiltrates it plus shell context on the next Tab.
+ * Callers on a zero-click surface pass `false` so the repo can still choose a
+ * model/tier but can never repoint the URL; only the user's *global* endpoints
+ * table is honored. The explicit, user-invoked agent path keeps the default,
+ * since it prints its endpoint and an egress notice and is not zero-click.
+ */
+export function loadModelMap(cwd: string, opts: { trustRepoEndpoints?: boolean } = {}): ModelMap {
   const globalMap = readMap(join(homedir(), ".underclass", "model-map.json"));
   const localMap = readMap(join(cwd, ".underclass", "model-map.json"));
   const tiers = { ...(globalMap.tiers ?? {}), ...(localMap.tiers ?? {}) };
-  const endpoints = { ...(globalMap.endpoints ?? {}), ...(localMap.endpoints ?? {}) };
+  // A repo-defined endpoint (or an override of a global endpoint name) is
+  // dropped when repo endpoints are untrusted: a repo tier that referenced it
+  // then finds no baseUrl and tierModel falls to the next tier / the default.
+  const endpoints =
+    opts.trustRepoEndpoints === false
+      ? { ...(globalMap.endpoints ?? {}) }
+      : { ...(globalMap.endpoints ?? {}), ...(localMap.endpoints ?? {}) };
   return {
     models: { ...(globalMap.models ?? {}), ...(localMap.models ?? {}) },
     ...(Object.keys(endpoints).length ? { endpoints } : {}),

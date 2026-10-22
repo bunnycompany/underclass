@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { fanOut, type FanOutReport } from "../fanout.js";
-import { createFanOutRunner } from "../runner.js";
+import { createFanOutRunner, type AgentRunner } from "../runner.js";
 
 interface FanOutToolDetails {
   report: FanOutReport | null;
@@ -22,9 +22,15 @@ interface FanOutToolDetails {
  *   so delegation cannot recurse.
  * - Each child gets a hard timeout; a wedged child fails only its own task.
  * - fanOut() refuses on a dirty tree, duplicate/pre-existing branches, etc. —
- *   those errors are returned to the model as text so it can adapt.
+ *   those errors reach the model as failed tool results so it can adapt.
  */
-export function createFanOutTool(opts: { modelArgs: string[]; defaultTimeoutSec?: number }) {
+export function createFanOutTool(opts: {
+  modelArgs: string[];
+  defaultTimeoutSec?: number;
+  /** Explicit checkout and runner for SDK embedding; CLI defaults are unchanged. */
+  repoDir?: string;
+  runner?: AgentRunner;
+}) {
   return defineTool({
     name: "fan_out",
     label: "Fan out sub-tasks",
@@ -33,7 +39,12 @@ export function createFanOutTool(opts: { modelArgs: string[]; defaultTimeoutSec?
       "on its own branch; committed branches are merged back into the current branch sequentially " +
       "(conflicts leave the branch intact for manual resolution). Use for work that splits into " +
       "small, self-contained, file-level changes. Each prompt must be a complete, imperative " +
-      "instruction naming the exact file(s) and change — child agents cannot ask questions. " +
+      "instruction naming the exact file(s) and change — child agents cannot ask questions, and " +
+      "they start FRESH: no memory of this conversation, no sight of your uncommitted edits, no " +
+      "knowledge of work you already did. A prompt describing work as already done (e.g. 'X was " +
+      "implemented') gives a child nothing to do — it will correctly report no changes. This tool " +
+      "EXECUTES new work; it is not a way to merge or collect branches that already exist. " +
+      "Successfully merged branches are deleted afterwards — that is completion, not failure. " +
       "Requires a clean working tree: commit your own changes first.",
     promptSnippet: "fan_out: delegate small sub-tasks to parallel child agents",
     parameters: Type.Object({
@@ -56,13 +67,13 @@ export function createFanOutTool(opts: { modelArgs: string[]; defaultTimeoutSec?
       // The hard per-child timeout is a guard rail, so a model-supplied 0 or a
       // negative must not disable it (falsy) or kill every child instantly.
       const timeoutSec = Math.max(5, params.timeoutSec ?? opts.defaultTimeoutSec ?? 300);
-      const runner = createFanOutRunner({
+      const runner = opts.runner ?? createFanOutRunner({
         passthroughArgs: opts.modelArgs,
         timeoutMs: timeoutSec * 1000,
       });
       try {
         const report = await fanOut({
-          repoDir: process.cwd(),
+          repoDir: opts.repoDir ?? process.cwd(),
           tasks: params.tasks,
           ...(params.concurrency ? { concurrency: params.concurrency } : {}),
           ...(params.merge === false ? { merge: false } : {}),
@@ -88,22 +99,19 @@ export function createFanOutTool(opts: { modelArgs: string[]; defaultTimeoutSec?
           .filter(Boolean)
           .join("\n");
         const details: FanOutToolDetails = { report, error: null, log: lines };
+        if (report.failed.length || report.conflicted.length || report.empty.length) {
+          throw new Error(`Delegation is incomplete. Completed work remains in place; inspect the report and preserved branches before retrying.\n${summary}\n` +
+            `Preserved worktrees: ${report.worktreesKept.join(", ") || "none"}\nRun digest: ${report.digest ?? "unavailable"}`);
+        }
         return {
           content: [{ type: "text" as const, text: `fan-out complete.\n${summary}` }],
           details,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        const details: FanOutToolDetails = { report: null, error: msg, log: lines };
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `fan-out refused: ${msg}\nFix the precondition (e.g. commit pending changes) or do the work directly.`,
-            },
-          ],
-          details,
-        };
+        // The SDK only labels exceptions as failed tools. Returning details.error
+        // makes a refused or partial delegation look successful to its parent.
+        throw new Error(`fan-out could not complete: ${msg}\nResolve the reported blocker or continue directly. Do not discard preserved branches.`, { cause: err });
       }
     },
   });

@@ -21,6 +21,7 @@ import { strict as assert } from "node:assert";
 import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sdkDependency } from "./test-support/sdk-dependency.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, "..", "dist");
@@ -35,6 +36,11 @@ const {
   PI_CONTEXT_SAFETY_TOKENS,
   MEASURED_MIN_PROMPT_TOKENS,
   MIN_USABLE_GENERATION,
+  buildFanOutModelArgs,
+  resolveLiveModel,
+  servedMaxTokens,
+  compactionSettingsForWindow,
+  parseDiscoveredModels,
 } = await import(join(dist, "config.js"));
 
 let pass = 0;
@@ -53,19 +59,7 @@ const t = (name, fn) => {
 // Locate pi's real clamp. Skipping is correct if the internal path moves — but
 // it must be loud, because a silently skipped equivalence check is worse than
 // no check at all.
-let piClamp = null;
-// pi-ai is a nested dependency of pi-coding-agent, not a top-level one.
-const PI_AI = join("@earendil-works", "pi-coding-agent", "node_modules", "@earendil-works", "pi-ai", "dist", "api", "simple-options.js");
-for (const p of [
-  join(here, "..", "..", "..", "node_modules", PI_AI),
-  join(here, "..", "node_modules", PI_AI),
-  join(here, "..", "..", "..", "node_modules", "@earendil-works", "pi-ai", "dist", "api", "simple-options.js"),
-]) {
-  if (existsSync(p)) {
-    ({ clampMaxTokensToContext: piClamp } = await import(p));
-    break;
-  }
-}
+const { clampMaxTokensToContext: piClamp } = await import(sdkDependency("api/simple-options.js"));
 
 if (!piClamp) {
   console.log("  WARN pi-ai/dist/api/simple-options.js not found — the equivalence check did NOT run");
@@ -142,12 +136,213 @@ t("an undeclared window (0) mirrors pi's unclamped path and is not refused", () 
   assert.equal(contextTooTight("custom/unknown", 0, 4096), null);
 });
 
+t("A5: a real prompt estimate closes the gap the static floor left open", () => {
+  // The wire test proves this end to end; this pins the arithmetic. 8192 with
+  // the default floor passes (that blindness is WHY A5 shipped), and the same
+  // window with the measured first request (~6,900 tokens of system prompt +
+  // 12 tool schemas + task) is refused.
+  assert.equal(contextTooSmall("custom/x", 8192, 4096), null, "the floor alone cannot see the tool schemas");
+  assert.ok(contextTooSmall("custom/x", 8192, 4096, 6900), "the real estimate must refuse 8192");
+  assert.match(contextTooSmall("custom/x", 8192, 4096, 6900), /actual system prompt \+ tool schemas/);
+});
+
+t("A5: an estimate below the measured floor is treated as an estimating bug", () => {
+  // No real first prompt has ever been under 2,482 tokens; an estimate smaller
+  // than that means the estimator broke, and the floor must still protect.
+  assert.ok(contextTooSmall("custom/x", 4096, 4096, 10), "a tiny estimate must not bypass the floor");
+});
+
+t("A5: contextTooTight projects turn 1 from the real turn 0", () => {
+  // 16384 passes the hard check with a 7,100-token first request, but turn 1
+  // adds one measured tool-call's growth (~4,778): 16384 − 11878 − 4096 = 410,
+  // under the 512 floor. (First written with 6,900, which leaves 610 — the
+  // guard was right and the test was wrong, which is worth keeping on record.)
+  assert.equal(contextTooSmall("custom/x", 16384, 4096, 7100), null);
+  const warn = contextTooTight("custom/x", 16384, 4096, 7100);
+  assert.ok(warn, "16384 with a heavy first request must warn about turn 2");
+  assert.equal(contextTooTight("custom/x", 32768, 4096, 6900), null, "a real window stays quiet");
+});
+
 t("the guard's own constants are self-consistent", () => {
   // If the measured floor ever exceeds what a window must supply, the refusal
   // threshold moves silently. Pin the relationship, not the numbers.
   const minWorkable = MEASURED_MIN_PROMPT_TOKENS + PI_CONTEXT_SAFETY_TOKENS + MIN_USABLE_GENERATION;
   assert.equal(contextTooSmall("x/y", minWorkable, 4096), null, `${minWorkable} should be the first allowed window`);
   assert.ok(contextTooSmall("x/y", minWorkable - 1, 4096), `${minWorkable - 1} should be refused`);
+});
+
+// ---- resolveLiveModel: is a candidate model actually being served right now ----
+// The validator that lets a stale model-map `delegateModel` be ignored
+// instead of breaking fan-out, without deleting the config value.
+
+function providerCatalogue(entries) {
+  // entries: { providerName: ["id1", "id2", ...] }
+  return (p) => (entries[p] ?? []).map((id) => ({ id }));
+}
+
+t("a provider-prefixed name resolves only against that provider", () => {
+  const catalogue = providerCatalogue({ lmstudio: ["google/gemma-4-12b"], custom: [] });
+  const hit = resolveLiveModel("lmstudio/google/gemma-4-12b", ["lmstudio", "custom"], catalogue);
+  assert.deepEqual(hit, { provider: "lmstudio", modelId: "google/gemma-4-12b" });
+});
+
+t("a provider-prefixed name naming a provider that isn't live does not fall through to another", () => {
+  const catalogue = providerCatalogue({ lmstudio: ["some-model"] });
+  // Same bare id happens to exist under lmstudio too -- must not be found there
+  // when the caller explicitly named "custom".
+  const hit = resolveLiveModel("custom/some-model", ["lmstudio"], catalogue);
+  assert.equal(hit, null);
+});
+
+t("a bare, namespaced id (no recognized provider prefix) checks every live provider", () => {
+  const catalogue = providerCatalogue({ danger: [], lmstudio: ["google/gemma-4-12b"] });
+  const hit = resolveLiveModel("google/gemma-4-12b", ["danger", "lmstudio"], catalogue);
+  assert.deepEqual(hit, { provider: "lmstudio", modelId: "google/gemma-4-12b" });
+});
+
+t("a stale value matching nothing live resolves to null", () => {
+  const catalogue = providerCatalogue({ lmstudio: ["google/gemma-4-26b-a4b-qat"] });
+  // The exact stale value that broke fan-out live tonight.
+  const hit = resolveLiveModel("google/gemma-4-31b-it", ["lmstudio"], catalogue);
+  assert.equal(hit, null);
+});
+
+// ---- buildFanOutModelArgs: fan_out children need a ROUTE, not just a name ----
+// Live-reproduced: every fan_out child failed "not found in providers"
+// because the old code built only `-m <model>`, never `--base-url`/
+// `--api-key`. Takes an already-resolved provider/model (the caller runs a
+// configured delegateModel through resolveLiveModel first) rather than a raw
+// delegateModel string, so this has exactly one job left: attach the route a
+// "custom" provider needs.
+
+t("--free wins over the model, but the resolved key still travels with children", () => {
+  // A deliberately-chosen account (e.g. a paid one, used specifically for its
+  // much higher free-tier cap) must not get silently dropped in favor of
+  // each child re-resolving to a possibly-different saved/env default.
+  const args = buildFanOutModelArgs({
+    free: true,
+    provider: "custom",
+    modelId: "google/gemma-4-31b-it:free",
+    baseUrl: "https://openrouter.ai/api/v1",
+    apiKey: "sk-or-x",
+  });
+  assert.deepEqual(args, ["--free", "--api-key", "sk-or-x"]);
+});
+
+t("--free with no resolved key at all stays bare (nothing to forward)", () => {
+  const args = buildFanOutModelArgs({ free: true, provider: "custom", modelId: "google/gemma-4-31b-it:free" });
+  assert.deepEqual(args, ["--free"]);
+});
+
+t("a custom provider gets its model AND its route", () => {
+  const args = buildFanOutModelArgs({
+    free: false,
+    provider: "custom",
+    modelId: "google/gemma-4-31b-it:free",
+    baseUrl: "https://openrouter.ai/api/v1",
+    apiKey: "sk-or-x",
+  });
+  assert.deepEqual(args, [
+    "-m",
+    "custom/google/gemma-4-31b-it:free",
+    "--base-url",
+    "https://openrouter.ai/api/v1",
+    "--api-key",
+    "sk-or-x",
+  ]);
+});
+
+t("a non-custom provider never gets base-url/api-key it doesn't need", () => {
+  const args = buildFanOutModelArgs({
+    free: false,
+    provider: "lmstudio",
+    modelId: "google/gemma-4-12b",
+    baseUrl: "https://openrouter.ai/api/v1", // present but irrelevant to lmstudio
+    apiKey: "sk-or-x",
+  });
+  assert.deepEqual(args, ["-m", "lmstudio/google/gemma-4-12b"]);
+});
+
+t("custom provider with no known base-url/api-key still names the model, adds nothing false", () => {
+  const args = buildFanOutModelArgs({ free: false, provider: "custom", modelId: "some-model" });
+  assert.deepEqual(args, ["-m", "custom/some-model"]);
+});
+
+// ---- servedMaxTokens: trust the endpoint's own generation cap when reported ----
+// Live-reproduced starvation: overnight's plan step on a reasoning model burned
+// exactly 8192 output tokens on hidden reasoning, twice, and never emitted its
+// JSON answer -- while the catalogue advertised 131,072 the whole time.
+
+t("an endpoint-reported cap beats the 8192 default (the ox-alpha case)", () => {
+  // ox-alpha: ctx 1,048,576, catalogue maxCompletionTokens 131,072.
+  assert.equal(servedMaxTokens(1_048_576, 131_072), 131_072);
+});
+
+t("llama.cpp active n_ctx is discovered without mistaking n_ctx_train for served context", () => {
+  assert.deepEqual(
+    parseDiscoveredModels([
+      { id: "qwen-unc", meta: { n_ctx: 262144 } },
+      { id: "short-runtime", context_length: 65536, meta: { n_ctx: 8192 } },
+      { id: "catalogue", context_length: 131072 },
+      { id: "embedding-model", meta: { n_ctx: 262144 } },
+    ]),
+    [
+      { id: "qwen-unc", contextWindow: 262144 },
+      { id: "short-runtime", contextWindow: 8192 },
+      { id: "catalogue", contextWindow: 131072 },
+    ],
+  );
+});
+
+t("no reported cap keeps today's exact formula", () => {
+  assert.equal(servedMaxTokens(1_048_576), 8192); // big window, unreported: unchanged default
+  assert.equal(servedMaxTokens(8192), 2048); // small window: ctx/4 as before
+  assert.equal(servedMaxTokens(2048), 1024); // floor holds
+});
+
+t("Splash prompt-progress support is identified by the served catalogue, not a model name", () => {
+  assert.deepEqual(parseDiscoveredModels([{ id: "resident", owned_by: "splash" }, { id: "splash-named-model", owned_by: "other" }]),
+    [{ id: "resident", promptProgress: "splash" }, { id: "splash-named-model" }]);
+});
+
+t("discovery preserves advertised vision and generation caps without guessing from names", () => {
+  assert.deepEqual(parseDiscoveredModels([
+    { id: "vision", architecture: { input_modalities: ["text", "image"] }, top_provider: { max_completion_tokens: 16384 } },
+    { id: "local", capabilities: { vision: true } },
+    { id: "vision-sounding-name-only" },
+  ]), [
+    { id: "vision", input: ["text", "image"], maxCompletionTokens: 16384 },
+    { id: "local", input: ["text", "image"] },
+    { id: "vision-sounding-name-only" },
+  ]);
+});
+
+t("SWE completion override can test reasoning headroom but respects endpoint and context caps", () => {
+  assert.equal(servedMaxTokens(262_144, undefined, 32_768), 32_768);
+  assert.equal(servedMaxTokens(32_768, undefined, 32_768), 8_192);
+  assert.equal(servedMaxTokens(262_144, 16_384, 32_768), 16_384);
+});
+
+t("a reported cap is still bounded by ctx/4 so a prompt can't be crowded out", () => {
+  assert.equal(servedMaxTokens(65_536, 131_072), 16_384);
+});
+
+t("compaction defaults are fitted to an 8K window without persistence", () => {
+  const saved = { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 };
+  assert.deepEqual(compactionSettingsForWindow(saved, 8192), {
+    enabled: true,
+    reserveTokens: 1638,
+    keepRecentTokens: 2867,
+  });
+  assert.deepEqual(saved, { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 });
+});
+
+t("compaction fitting preserves sensible and larger-window settings", () => {
+  const tuned = { enabled: true, reserveTokens: 1024, keepRecentTokens: 2048 };
+  assert.equal(compactionSettingsForWindow(tuned, 8192), tuned);
+  const defaults = { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 };
+  assert.equal(compactionSettingsForWindow(defaults, 32_768), defaults);
+  assert.equal(compactionSettingsForWindow(defaults, 0), defaults);
 });
 
 console.log(`config: ${pass} passed, ${fail} failed`);

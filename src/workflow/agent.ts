@@ -25,7 +25,7 @@ export const READ_ONLY_TOOLS = ["read", "grep", "find", "ls", "repo_search"];
 
 export const MUTATING_TOOLS = [
   "read", "bash", "edit", "write", "grep", "find", "ls",
-  "repo_search", "hash_edit", "batch_edit", "line_anchored_edit",
+  "repo_search", "hash_edit", "batch_edit", "line_anchored_edit", "class",
 ];
 
 /**
@@ -54,6 +54,12 @@ export interface AgentContext {
   defaultStallSec?: number;
   /** Endpoint pool; agents without an explicit `model:` are spread across it. */
   pool?: EndpointPool;
+  /** See RunWorkflowOptions.fallbackModels. */
+  fallbackModels?: string[];
+  /** See RunWorkflowOptions.transientRetries. */
+  transientRetries?: number;
+  /** See RunWorkflowOptions.transientBackoffMs. */
+  transientBackoffMs?: number;
 }
 
 export interface AgentOutcome {
@@ -141,6 +147,26 @@ function recentRuns(): RunRecord[] {
 /** How much of the tail to read. Comfortably more than any single run writes. */
 const TELEMETRY_TAIL_BYTES = 512 * 1024;
 
+const DEFAULT_TRANSIENT_RETRIES = 2;
+const DEFAULT_TRANSIENT_BACKOFF_MS = 20_000;
+
+/**
+ * Failures that say nothing about the agent's work and everything about the
+ * endpoint: a quota 429, a dropped connection, an upstream 5xx, a stream that
+ * ended mid-answer. Our own kills (`agent timed out`, `agent stalled`) are
+ * deliberately NOT here — retrying a child we killed for being wedged would
+ * just wedge again.
+ */
+const TRANSIENT_ERROR =
+  /\b429\b|rate.?limit|too many requests|connection error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|\b50[234]\b|overloaded|provider returned error|stream ended without/i;
+
+export function isTransientError(message: string): boolean {
+  return TRANSIENT_ERROR.test(message);
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const short = (m: string): string => m.replace(/\s+/g, " ").slice(0, 120);
+
 /**
  * Run one agent to completion and return what it produced.
  *
@@ -158,7 +184,8 @@ export async function runOneAgent(
   const startedAt = Date.now();
   const label = labelFor(prompt, opts);
   const phase = opts.phase ?? "";
-  const isolated = opts.isolation === "worktree";
+  const pinned = opts.worktree;
+  const isolated = opts.isolation === "worktree" || Boolean(pinned);
   const tag = `${ctx.runId}#${id}`;
   const record: AgentRecord = { id, label, phase, status: "ok", ms: 0, tokensIn: 0, tokensOut: 0 };
 
@@ -169,9 +196,15 @@ export async function runOneAgent(
   let settled = false;
 
   const tools = opts.tools ?? (isolated ? MUTATING_TOOLS : READ_ONLY_TOOLS);
+  // Only an explicit read-only allowlist makes whole-prompt replay safe. A
+  // clean git tree cannot rule out commits, ignored files, or external bash
+  // effects. Unknown tools are conservatively treated as mutating too.
+  const readOnly = tools.every((tool) => READ_ONLY_TOOLS.includes(tool));
   const timeoutSec = opts.timeoutSec ?? ctx.defaultTimeoutSec;
   const model = opts.model ?? ctx.defaultModel;
-  const args = ["--tools", tools.join(",")];
+  if (model) record.model = model;
+  // An empty --tools value selects the CLI's default (mutating) tool set.
+  const args = tools.length ? ["--tools", tools.join(",")] : ["--no-tools"];
   if (model) args.push("-m", model);
   if (timeoutSec) args.push("--timeout", String(timeoutSec));
 
@@ -208,7 +241,58 @@ export async function runOneAgent(
   // prompt has nothing to read. Keep the detector for agents that were sent to
   // change files, and for the rest judge success by the answer we got back,
   // which is stronger evidence than the heuristic anyway.
-  if (!isolated) env.UNDER_ALLOW_NO_TOOLS = "1";
+  if (!isolated || readOnly) env.UNDER_ALLOW_NO_TOOLS = "1";
+
+  const needsRecovery = (reason: string): Error => {
+    record.recoveryNeeded = true;
+    return new Error(`${reason}; recovery needed: automatic replay suppressed because mutating tools may already have caused side effects. Work preserved at ${cwd}; verify existing work before rerunning.`);
+  };
+
+  // Read-only transport failures can retry/fall back. A mutating child's
+  // error (even "model unavailable") does not tell us whether it happened on
+  // the first request or on the reporting request after tools/commits ran.
+  // Return its failure immediately so the caller can recover via git+verify.
+  const retries = Math.max(0, ctx.transientRetries ?? DEFAULT_TRANSIENT_RETRIES);
+  const backoffMs = ctx.transientBackoffMs ?? DEFAULT_TRANSIENT_BACKOFF_MS;
+  const fallbacks = ctx.fallbackModels ?? [];
+  let fallbackIdx = 0;
+  const useFallback = (reason: string): boolean => {
+    const next = fallbacks[fallbackIdx++];
+    if (!next) return false;
+    ctx.log(`  ↻ ${label}: ${reason} — switching to fallback model ${next}`);
+    // Last -m wins over the run-level and pool selection.
+    args.push("-m", next);
+    record.model = next;
+    record.fallbackModel = next;
+    return true;
+  };
+  const attempt = async (p: string) => {
+    for (;;) {
+      let last: Error | undefined;
+      for (let n = 0; n <= retries; n++) {
+        if (n > 0) {
+          const wait = backoffMs * 2 ** (n - 1);
+          record.retries = (record.retries ?? 0) + 1;
+          ctx.log(`  ↻ ${label}: transient failure (${short(last!.message)}) — retry ${n}/${retries} in ${Math.round(wait / 1000)}s`);
+          await sleep(wait);
+        }
+        try {
+          return await ctx.runner.run({ prompt: p, cwd, branch: label, args, env, ...childTimeouts });
+        } catch (err) {
+          const e = err instanceof Error ? err : new Error(String(err));
+          if (!readOnly) throw needsRecovery(e.message);
+          // A retired model will not recover after a same-model backoff.
+          if (/no endpoints found|\bmodel\b[^\n]*(?:not found|does not exist|not available)|invalid model/i.test(e.message)) {
+            last = e;
+            break;
+          }
+          if (!isTransientError(e.message)) throw e;
+          last = e;
+        }
+      }
+      if (!useFallback(short(last!.message))) throw last!;
+    }
+  };
 
   // Set when the agent's work could not be committed. Consulted by `finish` so
   // that every `finish("ok")` site — present and future — is covered by one
@@ -236,7 +320,7 @@ export async function runOneAgent(
     record.tokensOut = usage.tokensOut;
   };
 
-  /** Commit whatever the agent did; drop the branch when it did nothing. */
+  /** Commit work; retain the checkout whenever its outcome needs recovery. */
   const settleWorktree = (): void => {
     if (!isolated || !worktreePath || !branch || settled) return;
     settled = true;
@@ -268,21 +352,69 @@ export async function runOneAgent(
       ctx.log(`     work preserved at ${worktreePath} (branch ${branch})`);
       return;
     }
-    removeWorktree(ctx.root, worktreePath);
     if (sha) record.committed = sha;
-    else if (baseSha && branchSha(ctx.root, branch) !== baseSha) {
-      // Compared against the sha this worktree forked from, not the repo's live
-      // HEAD: HEAD can move under a long run, and then every idle agent would
-      // look like it had committed and leave an empty branch behind.
-      record.committed = branchSha(ctx.root, branch);
-    } else {
-      deleteBranch(ctx.root, branch, true);
-      delete record.branch;
+    if (record.recoveryNeeded) {
+      // Keep even apparently empty worktrees: ignored files and non-git side
+      // effects are invisible to commitAll(). Never discard recovery context.
+      record.worktree = worktreePath;
+      try {
+        const actual = currentBranch(worktreePath);
+        if (actual) record.branch = actual;
+        const head = branchSha(worktreePath, "HEAD");
+        if (baseSha && head !== baseSha) record.committed = head;
+      } catch {
+        // A child can damage git metadata too. Preserve its original failure
+        // and recovery path even when the final branch/commit is unreadable.
+      }
+      return;
+    }
+    // A pinned worktree is owned by the caller across many calls — this one
+    // agent changing nothing is not "the branch is empty," it's "this step had
+    // nothing to do," and the worktree/branch stay for the next call in the
+    // sequence. Only a self-allocated (isolation:"worktree") call ever tears
+    // down its own worktree or deletes an unchanged branch.
+    if (pinned) {
+      // Ground truth over bookkeeping: an agent that ran `git checkout -b`
+      // inside the shared worktree moved HEAD, and commitAll() above committed
+      // to THAT branch — reporting the pinned name would be a lie the whole
+      // rest of the run repeats (live-caught by an adversarial review: a full
+      // 14-step overnight run reported a branch that pointed at an unrelated
+      // commit while every real commit sat on the agent's own rogue branch).
+      // Same lesson fanout.ts already learned with its wandered-HEAD guard;
+      // report the real branch and say so, rather than failing work that is
+      // committed and safe — just not where the caller assumed.
+      const actual = currentBranch(worktreePath);
+      if (actual && actual !== pinned.branch) {
+        record.branch = actual;
+        ctx.log(`  ⚠ ${label}: agent switched the shared worktree to branch '${actual}' (pinned: '${pinned.branch}') — commits are landing there`);
+      }
+      return;
+    }
+    removeWorktree(ctx.root, worktreePath);
+    if (!sha) {
+      if (baseSha && branchSha(ctx.root, branch) !== baseSha) {
+        // Compared against the sha this worktree forked from, not the repo's
+        // live HEAD: HEAD can move under a long run, and then every idle agent
+        // would look like it had committed and leave an empty branch behind.
+        record.committed = branchSha(ctx.root, branch);
+      } else {
+        deleteBranch(ctx.root, branch, true);
+        delete record.branch;
+      }
     }
   };
 
   try {
-    if (isolated) {
+    if (pinned) {
+      // The caller created and owns this worktree already (see the `worktree`
+      // doc comment in types.ts). Its initial HEAD lets us report a child's
+      // commit after a lost answer; deleting this branch is never our choice.
+      branch = pinned.branch;
+      worktreePath = pinned.path;
+      cwd = pinned.path;
+      record.branch = pinned.branch;
+      baseSha = branchSha(cwd, "HEAD");
+    } else if (isolated) {
       // Inside the try on purpose. A worktree that cannot be created — a stale
       // directory from a killed run, a branch that already exists — is this
       // agent's failure, not the whole script's. Creating it outside meant the
@@ -305,9 +437,10 @@ export async function runOneAgent(
     }
 
     const basePrompt = opts.schema ? `${prompt}\n\n${answerContract(opts.schema)}` : prompt;
-    let result = await ctx.runner.run({ prompt: basePrompt, cwd, branch: label, args, env, ...childTimeouts });
+    let result = await attempt(basePrompt);
 
     if (!opts.schema) {
+      if (!result.text.trim() && !readOnly) throw needsRecovery("the agent produced no answer");
       if (!result.text && !isolated) {
         settleWorktree();
         finish("failed", "the agent produced no answer");
@@ -320,6 +453,7 @@ export async function runOneAgent(
 
     let check = validateAgainst(opts.schema, result.text);
     if (!check.ok) {
+      if (!readOnly) throw needsRecovery(`answer did not match the schema: ${check.errors.join("; ")}`);
       // One retry, naming the exact violations. Separate process, so the only
       // way to carry the correction is to restate it in the prompt.
       ctx.log(`  ↻ ${label}: answer did not match the schema (${check.errors[0]}) — retrying once`);
@@ -331,7 +465,15 @@ export async function runOneAgent(
         "Your previous answer was:",
         result.text.slice(0, 4000),
       ].join("\n");
-      result = await ctx.runner.run({ prompt: retryPrompt, cwd, branch: label, args, env, ...childTimeouts });
+      result = await attempt(retryPrompt);
+      check = validateAgainst(opts.schema, result.text);
+    }
+
+    // A read-only planner/judge can safely be asked on the next configured
+    // model after its format correction fails. Do not replay a mutating task
+    // merely because its final answer was malformed: its edits may have landed.
+    while (!check.ok && readOnly && useFallback(`answer format failed: ${short(check.errors.join("; "))}`)) {
+      result = await attempt(basePrompt);
       check = validateAgainst(opts.schema, result.text);
     }
 

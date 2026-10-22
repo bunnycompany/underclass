@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230A0A0A'/%3E%3Cpath d='M7 6h18v3H7zm0 6h4v7c0 1.7 1.3 3 3 3h4c1.7 0 3-1.3 3-3v-7h4v7c0 3.9-3.1 7-7 7h-4c-3.9 0-7-3.1-7-7v-7z' fill='%23E6E6E6'/%3E%3C/svg%3E" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>underclass — a more permanent agent for long-term work</title>
+<meta name="description" content="under is a local-first coding agent for your terminal. Published alpha.1 available; the alpha.2 candidate adds automatic shell setup and awaits full SDK upgrade validation. Node 22.19+; bring a model.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <div class="head">
+    <b>underclass</b>
+    <span>local-first · yours · no account</span>
+  </div>
+
+  <h1>The agent that stays <strong>permanent</strong>.</h1>
+
+  <p class="lede">A more permanent agent, for long-term work. It runs on models you
+    already have — LM&nbsp;Studio, Ollama, or another OpenAI-compatible endpoint.
+    Read a repository, make a change, run its tests, and continue the conversation
+    in your terminal. Bring your own model; Under itself needs no account or subscription.</p>
+
+  <!-- ─────────────────────────────────────────── install, first -->
+  <section>
+    <h2>Install it</h2>
+    <p class="cap">Node.js 22.19 or newer. Connect a model once before your first task. Early alpha.</p>
+    <p class="note"><b>Published: 0.1.0-alpha.1. Preparing: 0.0.1-alpha.2.</b>
+      npm <code>@alpha</code> and <code>@latest</code> still install alpha.1.
+      Alpha.2 is a candidate, not published. Full SDK upgrade validation is pending,
+      and the final artifact is not yet frozen.
+      <a href="/releases">See what is verified and what remains open.</a></p>
+    <div class="instswitch">
+      <input type="radio" name="im" id="im-npm" checked>
+      <input type="radio" name="im" id="im-curl">
+      <div class="imtabs">
+        <label for="im-npm">npm</label>
+        <label for="im-curl">curl</label>
+      </div>
+      <div class="impanel im-npm-panel">
+<pre class="one"><span class="dim">$</span> npm install -g underclass@alpha</pre>
+        <p class="note mt">For published alpha.1, run <code>under setup</code> once
+          to connect a model and check tool use. In the alpha.2 candidate, direct global npm
+          registry/tarball installs on macOS and Linux configure shell shortcuts automatically
+          for non-root users outside CI.
+          A one-time model connection is still needed. Shell setup is offline: it does not
+          add an API key or start paid inference. Remove the package with <code>npm rm -g underclass</code>.
+          Known limits are in the <a href="/releases">release notes</a>.</p>
+      </div>
+      <div class="impanel im-curl-panel">
+<pre class="one"><span class="dim">$</span> curl -fsSL https://permanent.sh/install | sh</pre>
+        <p class="note mt">Checks Node, explains search fallbacks, and verifies the
+          installed version. Read <a href="install.sh">the script</a> first. Its default
+          remains the site's published <code>0.1.0-alpha.1</code> tarball, not alpha.2.
+          The staged installer changes run offline <code>under setup --shell</code> after
+          verification, unless <code>UNDER_NO_SETUP=1</code>; published alpha.1 does not
+          promise the candidate's shell setup. Model connection remains a separate step:
+          <code>under setup</code>. Known issues, by name:
+          <a href="/releases">release notes</a>.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ─────────────────────────────────────────── shown, not told -->
+  <section>
+    <h2>What a run looks like</h2>
+    <p class="cap">Illustrative session. The startup line identifies the selected model.</p>
+<pre><span class="dim">$</span> under <span class="mk">"fix the off-by-one in subtotal()"</span>
+
+<span class="dim">under → lmstudio/google/gemma-4-26b-a4b-qat</span>
+<span class="dim">[read] [edit]</span>
+Fixed <b>subtotal()</b> — the loop started at index 1, so the first item
+was never counted. Changed to start at 0.
+<span class="dim">4,285 in / 198 out tokens · 17s</span></pre>
+  </section>
+
+  <!-- ─────────────────────────────────────────── the numbers, with provenance -->
+  <section>
+    <h2>A historical usage snapshot</h2>
+    <p class="note">Medians over 223 recorded runs on one machine, as of
+      2026-08-07. Not a benchmark — actual usage, printed by
+      <code>under stats</code> from a log on your own disk. The three rows below
+      are selected models, not all 223 runs. “ok” is the recorded run outcome,
+      not independently graded task success; this is not alpha.2 validation.</p>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>model</th><th class="n">runs</th><th class="n">ok</th>
+        <th class="n">tokens / turn</th><th class="n">median run</th></tr></thead>
+      <tbody>
+        <tr><td>gemma-4-26b-a4b-qat</td><td class="n">13</td><td class="n">100%</td><td class="n">4,003</td><td class="n">17s</td></tr>
+        <tr><td>gemma-4-12b</td><td class="n">21</td><td class="n">90%</td><td class="n">3,493</td><td class="n">56s</td></tr>
+        <tr><td>MiniMax-M2.7</td><td class="n">6</td><td class="n">33%</td><td class="n">5,233</td><td class="n">174s</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="note mt">Tokens-per-turn is a usage measure, not a price or energy
+      estimate. It is affected by the model, prompt, task, and number of turns;
+      this table describes observed local usage, not a controlled cost comparison.</p>
+  </section>
+
+  <!-- ─────────────────────────────────────────── limits, briefly -->
+  <section>
+    <h2>Worth knowing before you install</h2>
+    <div class="row wide"><i>—</i><span>The agent can edit files and run commands. There is no automatic rollback or per-edit approval; use version control and review the diff. <code>under danger edit</code> has a separate diff-and-confirm flow.</span></div>
+    <div class="row wide"><i>—</i><span>Alpha.2 gives Bash command shortcuts; only Zsh gets the full shell helper with smart Tab and failure hints. Unsupported shells are reported without claiming setup succeeded.</span></div>
+    <div class="row wide"><i>—</i><span>Onboarding was checked on real macOS Bash/Zsh and in a Linux x86_64 container. Automatic setup is not certified for npx, local installs, source links, or Windows. Graphical-terminal clipboard behavior is not certified. Local models need enough memory and context for the task.</span></div>
+    <div class="row wide"><i>—</i><span>A remote model receives your submitted context, including code the agent reads. Run logs stay local; session histories also remain on disk.</span></div>
+    <div class="row wide"><i>—</i><span>The <a href="/releases">release notes</a> record targeted onboarding checks and open issues. Alpha.2 is staged locally; full SDK upgrade validation and publication remain pending.</span></div>
+    <div class="row wide"><i>—</i><span>A separate Rust rewrite exists, not merged in yet — details in the <a href="/releases">release log</a> if you're curious.</span></div>
+    <p class="note">The usage snapshot above is historical local telemetry. When we get a number
+      wrong we say so and publish what replaced it — the working is at the
+      <a href="/olympics">danger olympics</a>, and what changed release to release
+      is in the
+      <a href="/releases">release log</a>.</p>
+  </section>
+
+  <!-- ─────────────────────────────────────────── the kit, pointed at -->
+  <section>
+    <h2>Part of a kit</h2>
+    <p class="note">The package installs only the <code>under</code> binary;
+      <code>under danger</code> is its terminal helper. Alpha.2's offline
+      <code>under setup --shell</code> installs or repairs backed-up, managed rc blocks
+      without changing your login shell. After successful setup, open a new terminal and
+      type <code>_</code> or <code>danger</code>. Existing names are preserved; if one is
+      taken, use <code>under</code> or <code>under danger</code>. Set
+      <code>UNDER_NO_SETUP=1</code> to opt out. The agent's danger mode is separate from
+      the shell helper: it runs with your full account permissions, no sandbox, and no
+      per-command approval. Enabling the helper does not enable that mode.</p>
+    <p class="note">Both are kept working in the open by the underclass
+      contributors under AGPL, so every fix comes back to everyone, and the
+      models are tested for performance in public at the
+      <a href="/olympics">danger olympics</a> — disqualified runs struck, not
+      deleted. The whole story is at
+      <a href="https://underclass.tech">underclass.tech</a>.</p>
+  </section>
+
+  <!-- ─────────────────────────────────────────── closing CTA -->
+  <section>
+    <h2>Leave, whenever you like</h2>
+    <p class="note">One command removes the npm package:</p>
+<pre class="one"><span class="dim">$</span> npm rm -g underclass</pre>
+    <p class="note mt">For alpha.2's managed setup, run <code>under setup --undo-shell</code>
+      <em>before</em> removing the package to remove its managed Bash/Zsh rc blocks.
+      Setup backs up existing rc files. If you separately enabled the legacy Zsh helper with
+      <code>under danger init</code>, also run <code>under danger uninstall-shell</code>.
+      Remove any alias you configured separately.
+      Your config, session history and run log sit in
+      <code>~/.underclass/</code>, yours to delete or keep.</p>
+    <p class="note">There is no account to close and no subscription to cancel, because there
+      was never one to begin with.</p>
+  </section>
+
+  <footer>
+    <span>AGPL-3.0 · your code stays yours · no telemetry leaves your machine</span>
+    <span><a href="https://github.com/bunnycompany/underclass">GitHub</a> · <a href="https://underclass.tech">underclass.tech</a> · permanent.sh</span>
+  </footer>
+
+</div>
+<script>
+document.querySelectorAll("pre.one").forEach(function (p) {
+  var command = (p.querySelector("code") || p).textContent.replace(/^\s*\$\s?/gm, "").trim();
+  var button = document.createElement("button");
+  button.type = "button";
+  button.className = "copy";
+  button.textContent = "copy";
+  button.setAttribute("aria-label", "Copy command");
+  button.setAttribute("aria-live", "polite");
+  button.addEventListener("click", async function () {
+    try {
+      await navigator.clipboard.writeText(command);
+      button.textContent = "copied";
+    } catch (_) {
+      button.textContent = "select & copy";
+    }
+    setTimeout(function () { button.textContent = "copy"; }, 1600);
+  });
+  p.appendChild(button);
+});
+</script>
+</body>
+</html>

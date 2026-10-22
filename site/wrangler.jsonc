@@ -1,0 +1,10 @@
+// Deploy: npx wrangler deploy --config site/wrangler.jsonc
+// Root curl requests receive the installer; ordinary browsers receive the site.
+{
+  "name": "permanent-sh",
+  "compatibility_date": "2026-10-21",
+  "main": "worker.mjs",
+  "observability": { "enabled": true, "head_sampling_rate": 0.1 },
+  "assets": { "directory": ".", "binding": "ASSETS", "run_worker_first": ["/"] },
+  "routes": [{ "pattern": "permanent.sh", "custom_domain": true }]
+}

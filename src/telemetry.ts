@@ -2,15 +2,16 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { underDir } from "./config.js";
 import type { Tier } from "./model-map.js";
+import type { RunEvidence } from "./run-evidence.js";
 
 /**
  * Append-only record of what actually happened on each run.
  *
  * This is the raw material the model map is learned from: the map started as a
  * hand-written set of verdicts, which goes stale the moment the fleet changes.
- * Recording outcomes lets `under learn` derive those verdicts from evidence
- * instead — which model timed out, which never called a tool, whether a routing
- * tier was too small for the task.
+ * Recording observations lets `under learn` report what happened. A finished
+ * response is not verified task success; errors and no-tool replies alone do
+ * not establish model quality, context limits or a prompting remedy.
  *
  * Local-only and prompt-truncated: this file never leaves the machine, and a
  * full prompt log would be both a privacy problem and useless noise.
@@ -25,11 +26,16 @@ export interface RunRecord {
   promptLength: number;
   tokensIn: number;
   tokensOut: number;
+  tokensCacheRead?: number;
+  tokensCacheWrite?: number;
+  tokenAccounting?: "all-input-including-cache";
   durationMs: number;
   toolCalls: number;
   /** Distinct tool names used, for spotting models that never call tools at all. */
   tools: string[];
   outcome: "ok" | "error" | "aborted";
+  /** Absent on legacy records; never reconstruct missing facts from outcome. */
+  evidence?: RunEvidence;
   errorMessage?: string;
   /**
    * Opaque tag from `UNDER_RUN_TAG`, for attributing records to one experiment.
@@ -95,6 +101,22 @@ export class RunCollector {
     if (event?.type === "tool_execution_start" && event.toolName) {
       this.counts.set(event.toolName, (this.counts.get(event.toolName) ?? 0) + 1);
     }
+  }
+
+  /**
+   * Call before each turn, not just once at session construction. Without
+   * this, every field here silently reports "since the session opened," not
+   * "this turn": durationMs keeps growing across an entire REPL session,
+   * toolCalls keeps accumulating — and detectSilentNoOp's `toolCalls > 0`
+   * check, fed straight from this, means one tool call on turn 1 permanently
+   * disarms the guard for every later turn in the same session, the exact
+   * bug class UNDER-37 already burned this project once on record.jsonl
+   * live-reproduced: a 3.58-hour session reported durationMs:12,878,212 on
+   * its 25th record, not that record's own turn time.
+   */
+  resetForTurn(): void {
+    this.startedAt = Date.now();
+    this.counts.clear();
   }
 
   get durationMs(): number {

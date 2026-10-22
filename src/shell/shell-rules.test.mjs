@@ -12,8 +12,9 @@
  */
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { writeFileSync, readFileSync, existsSync } from "node:fs";
+import { writeFileSync, readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -22,8 +23,12 @@ if (!existsSync(join(dist, "rules.js"))) {
   console.error("build first: npm run build");
   process.exit(2);
 }
-const { isProse, emitZshRules, statusHint, installHint, safeToRerun, cleanCommand, endpointDownReason, markEndpointDown, markEndpointUp } =
-  await import(join(dist, "rules.js")).then(async (m) => ({ ...m, ...(await import(join(dist, "assist.js"))) }));
+const { isProse, emitZshRules, statusHint, installHint, safeToRerun, cleanCommand, endpointDownReason, markEndpointDown, markEndpointUp, shellEndpoint, uninstall } =
+  await import(join(dist, "rules.js")).then(async (m) => ({
+    ...m,
+    ...(await import(join(dist, "assist.js"))),
+    ...(await import(join(dist, "install.js"))),
+  }));
 
 let pass = 0;
 let fail = 0;
@@ -221,6 +226,97 @@ t("an endpoint marked down is skipped, then recovers on expiry", () => {
 
   markEndpointUp(url);
   assert.equal(endpointDownReason(url), null, "markEndpointUp must clear it");
+});
+
+// ---- the API key must ride EVERY branch of shellEndpoint ----
+// It was attached on only the last one, so pointing a model-map tier at an
+// authenticated endpoint — the ordinary thing to do — sent an unauthenticated
+// request. The endpoint 401s, `complete()` returns null, and the ZLE widget
+// renders null as "nothing happened": Tab-on-prose and `danger why` both failed
+// SILENTLY and looked like a model with no opinion. No stub endpoint 401s, so
+// only the shipped binary against a real gateway could find it. This pins all
+// three branches so a future refactor cannot drop the key from one again.
+t("shellEndpoint carries the api key on every branch", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "under-shellep-"));
+  const home = mkdtempSync(join(tmpdir(), "under-shellep-home-"));
+  const prev = { key: process.env.UNDERCLASS_API_KEY, lm: process.env.UNDERCLASS_LMSTUDIO_BASE, home: process.env.HOME };
+  process.env.UNDERCLASS_API_KEY = "sk-test-key";
+  // Isolate HOME so the developer's real global map cannot skew the result, and
+  // so branch 1 can configure a GLOBAL endpoint (the only kind the shell path
+  // trusts — see the C2 fix: repo-local endpoints are dropped on this path).
+  process.env.HOME = home;
+  mkdirSync(join(home, ".underclass"), { recursive: true });
+  try {
+    // branch 1: a tier that resolves to an explicit endpoint URL, configured in
+    // the USER'S GLOBAL map (trusted). The key must ride along — this is the
+    // 401 regression the test exists for, now expressed on the trusted source.
+    writeFileSync(
+      join(home, ".underclass", "model-map.json"),
+      JSON.stringify({ endpoints: { remote: "https://example.invalid/v1" }, tiers: { tiny: { endpoint: "remote", model: "m" } } }),
+    );
+    const withUrl = shellEndpoint(tmp, "tiny");
+    assert.equal(withUrl.baseUrl, "https://example.invalid/v1", "a GLOBAL tier endpoint URL is honored");
+    assert.equal(withUrl.apiKey, "sk-test-key", "a tier with an endpoint URL must still carry the key");
+
+    // branch 2: a tier naming a model but no endpoint
+    writeFileSync(join(home, ".underclass", "model-map.json"), JSON.stringify({ tiers: { tiny: { model: "m" } } }));
+    const modelOnly = shellEndpoint(tmp, "tiny");
+    assert.equal(modelOnly.apiKey, "sk-test-key", "a model-only tier must still carry the key");
+
+    // branch 3: no tier at all — the original fallback
+    writeFileSync(join(home, ".underclass", "model-map.json"), JSON.stringify({}));
+    assert.equal(shellEndpoint(tmp, "tiny").apiKey, "sk-test-key", "the fallback branch must carry the key");
+  } finally {
+    if (prev.key === undefined) delete process.env.UNDERCLASS_API_KEY;
+    else process.env.UNDERCLASS_API_KEY = prev.key;
+    if (prev.home === undefined) delete process.env.HOME;
+    else process.env.HOME = prev.home;
+    rmSync(tmp, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// ---- D4: uninstall must not eat the config around an orphaned marker ----
+// The old block regex was START[\s\S]*?END — lazy but unbounded, so it stepped
+// over an EARLIER orphaned START and swallowed everything to the next END.
+// Executed against a realistic rc file that deleted 9 of 10 lines, including
+// OPENAI_API_KEY, AWS_PROFILE and `source ~/.work-secrets.zsh`, reported
+// success, and wrote no backup. An orphan needs only a hand-edit or an
+// interrupted write to appear.
+t("D4 uninstall-shell does not delete config around an orphaned marker", () => {
+  const home = mkdtempSync(join(tmpdir(), "under-d4-"));
+  const prev = { home: process.env.HOME, z: process.env.ZDOTDIR };
+  process.env.HOME = home;
+  process.env.ZDOTDIR = home;
+  try {
+    const rc = join(home, ".zshrc");
+    writeFileSync(
+      rc,
+      [
+        "export PATH=/usr/local/bin:$PATH",
+        "# >>> danger shell integration >>>",          // orphan: no END after it
+        "source ~/.underclass/shell/danger.plugin.zsh",
+        "export OPENAI_API_KEY=sk-user-real-secret",
+        "export AWS_PROFILE=production",
+        "source ~/.work-secrets.zsh",
+        "alias deploy='./scripts/deploy.sh'",
+        "# >>> danger shell integration >>>",          // the real block
+        "source ~/.underclass/shell/danger.plugin.zsh",
+        "# <<< danger shell integration <<<",
+      ].join("\n"),
+    );
+    const r = uninstall();
+    const after = readFileSync(rc, "utf8");
+    for (const secret of ["OPENAI_API_KEY", "AWS_PROFILE", ".work-secrets", "alias deploy"]) {
+      assert.ok(after.includes(secret), `uninstall deleted user config: ${secret}`);
+    }
+    assert.equal(r.unpaired, true, "an unpaired marker must be reported, not silently left");
+    assert.ok(r.backup && existsSync(r.backup), "a backup must be written before modifying the rc file");
+  } finally {
+    if (prev.home === undefined) delete process.env.HOME; else process.env.HOME = prev.home;
+    if (prev.z === undefined) delete process.env.ZDOTDIR; else process.env.ZDOTDIR = prev.z;
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 console.log(`shell rules: ${pass} passed, ${fail} failed`);

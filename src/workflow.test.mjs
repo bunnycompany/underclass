@@ -131,6 +131,20 @@ await test("agent() returns the child's answer text", async () => {
   assert(report.agents.length === 1 && report.agents[0].status === "ok", "agent should be recorded ok");
 });
 
+await test("a real child transports a long structured plan through Display and the workflow parser", async () => {
+  const repoDir = makeRepo();
+  const entry = join(tmp('under-plan-transport-'), 'child.mjs');
+  const answer = { steps: [{ prompt: 'Keep `a_b.py`, **checks**, \\n and "quotes". '.repeat(300) }] };
+  writeFileSync(entry, `import {Display} from ${JSON.stringify(new URL('display.js', distUrl).href)};
+    const d = new Display(process.stdout, {raw: !process.stdout.isTTY, ticker:false, diagnosticStream:process.stderr});
+    d.handle('assistant_text', JSON.stringify(${JSON.stringify(answer)}, null, 2));`);
+  const runner = createWorkflowRunner({ entry });
+  const report = await run(`export const meta = {name:'transport',description:'raw plan'};
+    return await agent('plan', {schema:{type:'object',required:['steps'],properties:{steps:{type:'array'}}}})`, { repoDir, runner });
+  assert(JSON.stringify(report.value) === JSON.stringify(answer), 'the plan must survive child stdout and schema validation unchanged');
+  assert(report.agents.length === 1 && report.agents[0].status === 'ok', 'a valid plan should not retry');
+});
+
 await test("a non-isolated agent that answers nothing is a failure, not an empty success", async () => {
   const runner = stubRunner(() => "");
   const report = await run(
@@ -159,6 +173,83 @@ await test("the answer is taken from the end, not from a worked example", () => 
   const text = 'First I might answer {"n": 1} but on reflection the answer is {"n": 2}';
   const best = jsonCandidates(text)[0];
   assert(best && best.n === 2, `picked ${JSON.stringify(best)}`);
+});
+
+// ---- W2: an unmatched opener in prose must not eat the answer after it ----
+// The old scan `break`ed at the first opener that never closed — "every later
+// opener is inside this one" is only true when this one closes. A reply that
+// quoted `if (x) {` in a snippet and ended with the correct object lost the
+// object; worse, an EARLIER example object was kept and returned as the answer.
+await test("W2 a fenced snippet with an unmatched { does not eat the answer", () => {
+  const text = 'Here is the flaw:\n```js\nif (x) {\n```\nDone. {"ok":true,"summary":"fixed"}';
+  const best = jsonCandidates(text)[0];
+  assert(best && best.ok === true, `picked ${JSON.stringify(best)}`);
+});
+
+await test("W2 a bare { in prose does not eat the answer", () => {
+  const best = jsonCandidates('The brace character { starts a block. {"ok":true}')[0];
+  assert(best && best.ok === true, `picked ${JSON.stringify(best)}`);
+});
+
+await test("W2 an unmatched [ (markdown checklist) does not eat the answer", () => {
+  const best = jsonCandidates("Steps:\n[ half a checkbox\nAnswer: {\"ok\":true}")[0];
+  assert(best && best.ok === true, `picked ${JSON.stringify(best)}`);
+});
+
+await test("W2 the contract example echoed before a stray brace loses to the real answer", () => {
+  // The silent-WRONG-answer amplification: spans before the stray opener were
+  // kept, so the echoed example was returned as the answer with status ok.
+  const text = 'The format wants {"ok":false,"summary":"could not do it"} for failure. Note: `if (x) {`. ' +
+    'My result: {"ok":true,"summary":"fixed the off-by-one"}';
+  const best = jsonCandidates(text)[0];
+  assert(best && best.ok === true && /fixed/.test(best.summary), `picked ${JSON.stringify(best)}`);
+});
+
+await test("W2 five unmatched openers before the answer still recover", () => {
+  // The naive stack pass died at three: phantom openers inflated apparent
+  // depth past the cap. Containment among CLOSED pairs cannot be inflated.
+  const text = "a { b { c [ d { e [ prose continues\n" + 'final: {"ok":true}';
+  const best = jsonCandidates(text)[0];
+  assert(best && best.ok === true, `picked ${JSON.stringify(best)}`);
+});
+
+await test("W2 a bracket bomb neither hangs nor OOMs the scan", () => {
+  // continue-instead-of-break was quadratic (4.4s at 8k spans) and uncapped
+  // depth OOMed at 10k. Budget: generous wall-clock bound, tiny by design.
+  const bomb = "[".repeat(5000) + " prose " + "[]".repeat(3000) + ' {"ok":true}';
+  const t0 = Date.now();
+  const best = jsonCandidates(bomb)[0];
+  const ms = Date.now() - t0;
+  assert(best && best.ok === true, `picked ${JSON.stringify(best)}`);
+  assert(ms < 2000, `scan took ${ms}ms`);
+});
+
+// ---- W5: a nested fragment must not outrank the object containing it ----
+await test("W5 a schema without `required` gets the full answer, not {}", () => {
+  // The old flat reverse tried nested fragments first; a fragment coerced to {}
+  // satisfies any object schema without `required` — total data loss, zero
+  // retries, status ok.
+  const schema = { type: "object", properties: { summary: { type: "string" }, findings: { type: "array" } } };
+  const reply = 'Survey done. {"summary":"two real bugs","findings":[{"file":"a.ts"},{"file":"b.ts"}]}';
+  const out = validateAgainst(schema, reply);
+  assert(out.ok, out.errors.join("; "));
+  assert(out.value.summary === "two real bugs" && out.value.findings.length === 2,
+    `gutted to ${JSON.stringify(out.value)}`);
+});
+
+await test("W5 envelope descent still works: a failing wrapper falls through to its child", () => {
+  const schema = { type: "object", properties: { n: { type: "number" } }, required: ["n"] };
+  const out = validateAgainst(schema, '{"answer": {"n": 7}}');
+  assert(out.ok && out.value.n === 7, `got ${JSON.stringify(out.value)}`);
+});
+
+await test("W5 the gutted {} fallback survives as a LAST resort, by design", () => {
+  // When the reply contains only an object sharing no keys with the schema,
+  // the pre-fix behavior (accept the stripped {}) is preserved deliberately —
+  // but now it can never outrank a real answer. This test locks the decision.
+  const schema = { type: "object", properties: { a: { type: "string" } } };
+  const out = validateAgainst(schema, 'Only this: {"foreign":"keys"}');
+  assert(out.ok && Object.keys(out.value).length === 0, `got ${JSON.stringify(out.value)}`);
 });
 
 await test("a stringly-typed answer is coerced rather than burning a retry", () => {
@@ -574,6 +665,77 @@ await test("an isolated agent's work is committed on its own branch", async () =
   assert(git(["show", `${branch}:made.txt`], repoDir) === "by the agent", "the work is not on the branch");
   assert(!existsSync(join(repoDir, "made.txt")), "an isolated agent must not touch the main tree");
   assert(report.agents[0].committed, "the commit should be recorded");
+});
+
+await test("an agent pinned to a caller-supplied worktree reuses it instead of allocating its own", async () => {
+  const repoDir = makeRepo();
+  const branch = "shared/pinned";
+  const worktreePath = join(tmp("under-wf-pinned-"), "shared");
+  git(["worktree", "add", "-b", branch, worktreePath, "main"], repoDir);
+
+  const runner = stubRunner((task, index) => {
+    writeFileSync(join(task.cwd, `step-${index}.txt`), `step ${index}\n`);
+    return `did step ${index}`;
+  });
+  const report = await run(
+    `export const meta = { name: 'w', description: 'd' }
+     const opts = { worktree: { path: ${JSON.stringify(worktreePath)}, branch: ${JSON.stringify(branch)} } }
+     const a = await agent('step one', { ...opts, label: 'one' })
+     const b = await agent('step two', { ...opts, label: 'two' })
+     return { a, b }`,
+    { runner, repoDir },
+  );
+
+  assert(existsSync(worktreePath), "a pinned worktree must never be removed by agent.ts");
+  assert(
+    // 1 base ("init" from makeRepo) + 2 agent commits.
+    git(["log", branch, "--oneline"], repoDir).split("\n").filter(Boolean).length === 3,
+    "both calls should have committed onto the shared branch",
+  );
+  assert(
+    existsSync(join(worktreePath, "step-0.txt")) && existsSync(join(worktreePath, "step-1.txt")),
+    "both steps' files should be present in the shared worktree",
+  );
+  assert(
+    report.agents.every((a) => a.branch === branch),
+    "both records should report the pinned branch, not a self-allocated one",
+  );
+  const branches = git(["branch", "--list"], repoDir);
+  assert(!/wf\//.test(branches), `a self-allocated wf/ branch leaked despite pinning: ${branches}`);
+});
+
+await test("a pinned agent that switches branches is reported on the branch it ACTUALLY used", async () => {
+  // Live-caught by an adversarial review: a clean 14-step overnight run whose
+  // report named the pinned branch while every real commit sat on a rogue
+  // branch an agent had checkout -b'd mid-run. Ground truth must win.
+  const repoDir = makeRepo();
+  const branch = "shared/pinned-drift";
+  const worktreePath = join(tmp("under-wf-drift-"), "shared");
+  git(["worktree", "add", "-b", branch, worktreePath, "main"], repoDir);
+
+  const runner = stubRunner((task, index) => {
+    if (index === 1) git(["checkout", "-b", "rogue/own-branch"], task.cwd); // the misbehavior
+    writeFileSync(join(task.cwd, `step-${index}.txt`), `step ${index}\n`);
+    return `did step ${index}`;
+  });
+  const report = await run(
+    `export const meta = { name: 'w', description: 'd' }
+     const opts = { worktree: { path: ${JSON.stringify(worktreePath)}, branch: ${JSON.stringify(branch)} } }
+     const a = await agent('step one', { ...opts, label: 'one' })
+     const b = await agent('step two', { ...opts, label: 'two' })
+     return { a, b }`,
+    { runner, repoDir },
+  );
+
+  assert(report.agents[0].branch === branch, "the well-behaved step should report the pinned branch");
+  assert(
+    report.agents[1].branch === "rogue/own-branch",
+    `the rogue step must report where its commit actually landed, got '${report.agents[1].branch}'`,
+  );
+  assert(
+    git(["log", "rogue/own-branch", "--oneline"], repoDir).includes("two"),
+    "the second commit really is on the rogue branch",
+  );
 });
 
 // ---- W3: a commit that fails must not be reported as success ----
@@ -1012,6 +1174,181 @@ await test("the workflow example in README.md actually runs", async () => {
     JSON.stringify(report.value) === '["bug one"]',
     `the example does not do what the README says it does: ${JSON.stringify(report.value)}`,
   );
+});
+
+
+// ---- transient failures: retried, then moved to a fallback model ----
+// Field case: an overnight run whose final step committed its work and, one
+// second later, hit the free tier's daily 429 on the call that would have
+// reported the answer. The step was recorded failed and never verified.
+await test("a transient failure is retried with backoff and then succeeds", async () => {
+  const runner = stubRunner((_task, index) => {
+    if (index === 0) throw new Error('agent exited with code 1: 429: {"message":"Rate limit exceeded: free-models-per-day"}');
+    return "fine";
+  });
+  const report = await run(
+    `export const meta = { name: 'r', description: 'd' }
+     return await agent('answer')`,
+    { runner, transientBackoffMs: 1 },
+  );
+  assert(report.value === "fine", `expected the retry's answer, got ${JSON.stringify(report.value)}`);
+  assert(report.agents[0].status === "ok", `expected ok, got ${report.agents[0].status}`);
+  assert(report.agents[0].retries === 1, `expected 1 retry recorded, got ${report.agents[0].retries}`);
+  assert(runner.calls.length === 2, `expected 2 calls, got ${runner.calls.length}`);
+});
+
+await test("after the retries are spent the agent moves to the next fallback model", async () => {
+  const runner = stubRunner((task) => {
+    if (!(task.args ?? []).includes("backup/model")) throw new Error("agent exited with code 1: Connection error.");
+    return "from backup";
+  });
+  const report = await run(
+    `export const meta = { name: 'r', description: 'd' }
+     return await agent('answer')`,
+    { runner, transientBackoffMs: 1, transientRetries: 1, fallbackModels: ["backup/model"] },
+  );
+  assert(report.value === "from backup", `expected the fallback's answer, got ${JSON.stringify(report.value)}`);
+  assert(report.agents[0].fallbackModel === "backup/model", "the record should name the fallback model");
+  assert(report.agents[0].model === "backup/model", "the record's model should be the one that answered");
+  assert(runner.calls.length === 3, `expected 2 primary attempts + 1 fallback, got ${runner.calls.length}`);
+  const last = runner.calls[2].args;
+  assert(last[last.length - 2] === "-m" && last[last.length - 1] === "backup/model", "the fallback must be the LAST -m so it wins");
+});
+
+await test("a non-transient failure is not retried", async () => {
+  const runner = stubRunner(() => {
+    throw new Error("agent exited with code 1: TypeError: cannot read properties of undefined");
+  });
+  const report = await run(
+    `export const meta = { name: 'r', description: 'd' }
+     return await agent('answer')`,
+    { runner, transientBackoffMs: 1, fallbackModels: ["backup/model"] },
+  );
+  assert(report.value === null, "a real failure must still fail");
+  assert(runner.calls.length === 1, `a non-transient error must not be retried, got ${runner.calls.length} calls`);
+  assert(report.agents[0].status === "failed", "record should be failed");
+});
+
+await test("a retired primary moves directly to the configured fallback", async () => {
+  const runner = stubRunner((task) => {
+    if (!task.args.includes('backup/model')) throw new Error('404: No endpoints found for primary/retired');
+    return 'available';
+  });
+  const report = await run(`export const meta = { name: 'r', description: 'd' }; return await agent('answer')`,
+    { runner, fallbackModels: ['backup/model'], transientBackoffMs: 1 });
+  assert(report.value === 'available' && runner.calls.length === 2, 'retired model should not burn same-model retries');
+  assert(report.agents[0].fallbackModel === 'backup/model', 'fallback must be recorded');
+});
+
+await test("invalid read-only plans fall back once, while mutating tasks are not replayed", async () => {
+  const source = `export const meta = { name: 'r', description: 'd' }; return await agent('plan', {schema: {type:'object', required:['ok'], properties:{ok:{type:'boolean'}}}})`;
+  const runner = stubRunner(task => task.args.includes('backup/model') ? '{"ok":true}' : 'not a plan');
+  const report = await run(source, { runner, fallbackModels: ['backup/model'] });
+  assert(report.value?.ok && runner.calls.length === 3, 'two primary format attempts then one backup');
+  assert(report.agents[0].fallbackModel === 'backup/model', 'record the model that supplied the plan');
+  const bad = stubRunner(() => 'still invalid');
+  const exhausted = await run(source, { runner: bad, fallbackModels: ['backup/model'] });
+  assert(exhausted.value === null && bad.calls.length === 3, 'malformed backups must terminate');
+  const mutating = stubRunner(() => 'invalid answer after possible edits');
+  const mutableSource = source.replace("{schema:", "{tools:['bash'], schema:");
+  const refused = await run(mutableSource, { runner: mutating, fallbackModels: ['backup/model'] });
+  assert(refused.value === null && mutating.calls.length === 1, 'do not replay shell work even for the first schema correction');
+  assert(refused.agents[0].recoveryNeeded === true, 'preserve the uncertain outcome for verification before rerunning');
+});
+
+// ---- overnight: ground truth from git beats a lost answer; a finished run lands ----
+const overnightSource = readFileSync(new URL("workflows/overnight.mjs", distUrl), "utf8");
+const ONE_STEP_PLAN = JSON.stringify({
+  endStateWellDefined: true,
+  endStateNote: "hello.txt exists",
+  steps: [{ label: "write hello", prompt: "create hello.txt containing hi", files: ["hello.txt"] }],
+  preflightQuestions: [],
+});
+/** overnight.mjs works from process.cwd(); run it from inside the temp repo. */
+async function inRepo(repoDir, fn) {
+  const prev = process.cwd();
+  const prevVerify = process.env.UNDER_WORKFLOW_VERIFY_COMMAND;
+  process.chdir(repoDir);
+  try {
+    return await fn();
+  } finally {
+    process.chdir(prev);
+    if (prevVerify === undefined) delete process.env.UNDER_WORKFLOW_VERIFY_COMMAND;
+    else process.env.UNDER_WORKFLOW_VERIFY_COMMAND = prevVerify;
+  }
+}
+
+await test("overnight accepts a step whose answer was lost after its commit landed", async () => {
+  const repoDir = makeRepo();
+  const runner = stubRunner((task, index) => {
+    if (index === 0) return ONE_STEP_PLAN;
+    writeFileSync(join(task.cwd, "hello.txt"), "hi\n");
+    // Not transient, so the agent layer does not retry: the answer is simply gone.
+    throw new Error("agent exited with code 1: the reporting call died");
+  });
+  const report = await inRepo(repoDir, async () => {
+    process.env.UNDER_WORKFLOW_VERIFY_COMMAND = "test -f hello.txt";
+    return run(overnightSource, { runner, repoDir, args: { task: "write hello.txt", land: "none" } });
+  });
+  assert(!report.error, `overnight threw: ${report.error}`);
+  assert(report.value.completed === 1, `expected the step accepted from git, got ${JSON.stringify(report.value)}`);
+  assert(report.value.stopped === null, `run should not have stopped: ${report.value.stopped}`);
+  const digest = readFileSync(report.value.digest, "utf8");
+  assert(/"status":"done"/.test(digest) && /answer lost/.test(digest), `digest should record the recovery: ${digest}`);
+  assert(/"commits":1/.test(digest), `digest should count the commit: ${digest}`);
+  assert(runner.calls.length === 2, `planner + one work call expected, got ${runner.calls.length}`);
+  assert(report.value.landed.status === "skipped", `land=none must not merge: ${JSON.stringify(report.value.landed)}`);
+});
+
+await test("overnight lands a completed run onto its base branch and cleans up", async () => {
+  const repoDir = makeRepo();
+  const runner = stubRunner((task, index) => {
+    if (index === 0) return ONE_STEP_PLAN;
+    writeFileSync(join(task.cwd, "hello.txt"), "hi\n");
+    return JSON.stringify({ summary: "wrote hello.txt", confidence: "high" });
+  });
+  const report = await inRepo(repoDir, async () => {
+    process.env.UNDER_WORKFLOW_VERIFY_COMMAND = "test -f hello.txt";
+    return run(overnightSource, { runner, repoDir, args: { task: "write hello", land: "merge" } });
+  });
+  assert(!report.error, `overnight threw: ${report.error}`);
+  assert(report.value.landed.status === "merged", `expected merged, got ${JSON.stringify(report.value.landed)}`);
+  assert(existsSync(join(repoDir, "hello.txt")), "the work should be on the base branch after landing");
+  assert(git(["rev-parse", "--abbrev-ref", "HEAD"], repoDir) === "main", "root should still be on main");
+  assert(git(["branch", "--list", "overnight/*"], repoDir) === "", "the overnight branch should be deleted after landing");
+  assert(!existsSync(report.value.worktree), "the worktree should be removed after landing");
+});
+
+await test("overnight refuses to land onto a dirty root and says so", async () => {
+  const repoDir = makeRepo();
+  const runner = stubRunner((task, index) => {
+    if (index === 0) return ONE_STEP_PLAN;
+    writeFileSync(join(task.cwd, "hello.txt"), "hi\n");
+    return JSON.stringify({ summary: "wrote hello.txt", confidence: "high" });
+  });
+  writeFileSync(join(repoDir, "README.md"), "someone is editing\n");
+  const report = await inRepo(repoDir, async () => {
+    process.env.UNDER_WORKFLOW_VERIFY_COMMAND = "test -f hello.txt";
+    return run(overnightSource, { runner, repoDir, args: { task: "write hello", land: "merge" } });
+  });
+  assert(report.value.landed.status === "blocked", `expected blocked, got ${JSON.stringify(report.value.landed)}`);
+  assert(/uncommitted/.test(report.value.landed.detail), "the reason should name the dirty tree");
+  assert(git(["branch", "--list", "overnight/*"], repoDir) !== "", "the branch must be preserved when landing is blocked");
+});
+
+await test("overnight derives confidence from git: a step with no commit is low, not what it claims", async () => {
+  const repoDir = makeRepo();
+  const runner = stubRunner((_task, index) => {
+    if (index === 0) return ONE_STEP_PLAN;
+    return JSON.stringify({ summary: "all done, trust me", confidence: "high" });
+  });
+  const report = await inRepo(repoDir, async () => {
+    process.env.UNDER_WORKFLOW_VERIFY_COMMAND = "true";
+    return run(overnightSource, { runner, repoDir, args: { task: "write hello", land: "none" } });
+  });
+  const digest = readFileSync(report.value.digest, "utf8");
+  assert(/"confidence":"low"/.test(digest) && /"reportedConfidence":"high"/.test(digest), `digest: ${digest}`);
+  assert(/no commit/.test(digest), "the open question should say the step produced no commit");
 });
 
 for (const dir of temps) rmSync(dir, { recursive: true, force: true });

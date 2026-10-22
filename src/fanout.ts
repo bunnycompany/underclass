@@ -1,7 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { join, relative, isAbsolute } from "node:path";
+import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
+import { dirname, join, relative, isAbsolute } from "node:path";
 import {
+  git,
+  gitOk,
   repoRoot,
   currentBranch,
   isClean,
@@ -22,6 +25,7 @@ import {
   mergeBranch,
 } from "./git.js";
 import type { AgentRunner } from "./runner.js";
+import { activities } from "./activity.js";
 
 export interface FanOutTask {
   /** New branch name for this task's isolated worktree. */
@@ -50,6 +54,20 @@ export interface FanOutOptions {
   worktreeDir?: string;
   keepWorktrees?: boolean;
   dryRun?: boolean;
+  /**
+   * Command run inside each worktree after the agent's work is committed. A
+   * task whose verify fails is bucketed `failed` and preserved, never merged.
+   * Without this, fan-out's only evidence that a task worked was that the
+   * agent returned — which three zero-commit branches proved is no evidence.
+   */
+  verify?: string;
+  /** Where the run digest is written (default: <root>/.underclass/fanout). */
+  digestDir?: string;
+  /**
+   * Remove worktrees under the worktrees dir that earlier runs left behind
+   * with no commits and no changes (default true). See pruneStaleWorktrees.
+   */
+  pruneStale?: boolean;
   runner: AgentRunner;
   log?: (msg: string) => void;
 }
@@ -63,6 +81,9 @@ export interface TaskRecord {
   error: string | null;
   mergeOutput?: string;
   prUrl?: string;
+  /** Outcome of the per-task verify command, when one was given. */
+  verify?: "passed" | "failed" | "skipped";
+  verifyOutput?: string;
 }
 
 export interface FanOutReport {
@@ -76,6 +97,10 @@ export interface FanOutReport {
   empty: TaskRecord[];
   failed: TaskRecord[];
   worktreesKept: string[];
+  /** Stale zero-commit worktrees from earlier runs removed before this one. */
+  pruned: string[];
+  /** Append-only record of this run, one line per task; survives a kill. */
+  digest?: string;
   tasks?: Array<{ branch: string; path: string; planned: boolean }>;
 }
 
@@ -146,6 +171,78 @@ function assertInsideWorktreeDir(worktreeDir: string, path: string, branch: stri
       `refusing to use '${path}' as a worktree for branch '${branch}': ` +
         `it is not strictly inside ${worktreeDir}`,
     );
+  }
+}
+
+function safeReal(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * Remove worktrees under `worktreeDir` that earlier runs left behind with
+ * nothing in them: a clean tree on a branch that has no commit the base lacks.
+ *
+ * Field case: three fan-out worktrees whose agents died on endpoint errors sat
+ * at the base commit for a week, each still registered in `git worktree list`,
+ * and no report ever mentioned them because the run that made them never
+ * reached its report. Anything with a commit or an uncommitted change is
+ * someone's work and is left exactly as it is.
+ */
+function pruneStaleWorktrees(root: string, worktreeDir: string, base: string, log: (m: string) => void): string[] {
+  const pruned: string[] = [];
+  let listing: string;
+  try {
+    listing = git(["worktree", "list", "--porcelain"], root);
+  } catch {
+    return pruned;
+  }
+  const entries: Array<{ path: string; branch: string }> = [];
+  let path: string | null = null;
+  let branch: string | null = null;
+  for (const line of `${listing}\n`.split("\n")) {
+    if (line.startsWith("worktree ")) {
+      path = line.slice("worktree ".length).trim();
+      branch = null;
+    } else if (line.startsWith("branch refs/heads/")) {
+      branch = line.slice("branch refs/heads/".length).trim();
+    } else if (line.trim() === "" && path) {
+      if (branch) entries.push({ path, branch });
+      path = null;
+      branch = null;
+    }
+  }
+  const dirReal = safeReal(worktreeDir);
+  for (const e of entries) {
+    const rel = relative(dirReal, safeReal(e.path));
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
+    let clean = false;
+    try {
+      clean = !hasChanges(e.path);
+    } catch {
+      continue;
+    }
+    if (!clean) continue;
+    if (!gitOk(["merge-base", "--is-ancestor", e.branch, base], root)) continue;
+    removeWorktree(root, e.path);
+    deleteBranch(root, e.branch, false);
+    pruned.push(`${e.branch} (${e.path})`);
+    log(`  · pruned stale worktree ${e.path} (branch ${e.branch}: no commits, no changes)`);
+  }
+  return pruned;
+}
+
+/** Run a verify command in a worktree; never throws. */
+function runVerifyIn(command: string, cwd: string): { ok: boolean; output: string } {
+  try {
+    execSync(command, { cwd, encoding: "utf8", stdio: "pipe" });
+    return { ok: true, output: "" };
+  } catch (err) {
+    const e = err as { stdout?: string; stderr?: string; message?: string };
+    return { ok: false, output: String(e.stdout || e.stderr || e.message || err).slice(-4000) };
   }
 }
 
@@ -277,13 +374,49 @@ export async function fanOut(o: FanOutOptions): Promise<FanOutReport> {
       empty: [],
       failed: [],
       worktreesKept: [],
+      pruned: [],
       tasks: o.tasks.map((t) => ({ branch: t.branch, path: join(worktreeDir, slug(t.branch)), planned: true })),
     };
   }
 
+  const pruned = o.pruneStale === false ? [] : pruneStaleWorktrees(root, worktreeDir, baseBranch, log);
+
+  // The digest is written as the run goes, one line per task the moment it
+  // settles, so a run killed by a lost connection still leaves a record of
+  // which branches exist and why. The report at the end is a convenience; the
+  // digest is the evidence.
+  const digestPath = join(o.digestDir ?? join(root, ".underclass", "fanout"), `fo${Date.now().toString(36)}.digest.jsonl`);
+  const digest = (entry: Record<string, unknown>): void => {
+    try {
+      mkdirSync(dirname(digestPath), { recursive: true });
+      appendFileSync(digestPath, `${JSON.stringify({ ts: Date.now(), ...entry })}\n`, { mode: 0o600 });
+    } catch {
+      /* best effort — a digest write failing must not fail the task it describes */
+    }
+  };
+  digest({ event: "start", base: baseBranch, target: targetBranch, tasks: o.tasks.map((t) => t.branch), verify: o.verify ?? null, pruned });
+
   // ---- Phase 1: run every agent in its own worktree, concurrently, then commit ----
   log(`Fanning out ${o.tasks.length} task(s) from '${baseBranch}' (concurrency ${concurrency}).`);
-  const runs = await pool(o.tasks, concurrency, async (task): Promise<TaskRecord> => {
+  const fanId = `fanout-${Date.now().toString(36)}`;
+  activities.start(fanId, "fan-out", `${o.tasks.length} tasks`);
+  activities.update(fanId, { step: 0, stepTotal: o.tasks.length });
+  let fanDone = 0;
+  let runs: TaskRecord[];
+  try {
+    runs = await pool(o.tasks, concurrency, async (task): Promise<TaskRecord> => {
+      const rec = await runTask(task);
+      fanDone += 1;
+      activities.update(fanId, { step: fanDone, task: rec.error ? `${task.branch} failed` : task.branch });
+      digest({ event: "task", ...rec });
+      return rec;
+    });
+    activities.end(fanId, runs.some((r) => r.error) ? "failed" : "done");
+  } catch (err) {
+    activities.end(fanId, "failed");
+    throw err;
+  }
+  async function runTask(task: FanOutTask): Promise<TaskRecord> {
     const path = join(worktreeDir, slug(task.branch));
     const rec: TaskRecord = { branch: task.branch, path, ran: false, changed: false, committed: null, error: null };
     try {
@@ -331,12 +464,23 @@ export async function fanOut(o: FanOutOptions): Promise<FanOutReport> {
         commitAll(path, task.message ?? `under: ${task.prompt.slice(0, 60)}`) ??
         (aheadCount(path, baseBranch, "HEAD") > 0 ? branchSha(root, task.branch) : null);
       log(`  ✓ ${task.branch}: ${rec.committed ? `committed ${rec.committed.slice(0, 8)}` : "no changes"}`);
+      if (o.verify && rec.committed) {
+        const v = runVerifyIn(o.verify, path);
+        rec.verify = v.ok ? "passed" : "failed";
+        if (!v.ok) {
+          rec.verifyOutput = v.output;
+          rec.error = `verify failed (${o.verify}): ${lastLine(v.output) || "no output"}; worktree preserved at ${path}`;
+          log(`  ✗ ${task.branch}: ${rec.error}`);
+        }
+      } else if (o.verify) {
+        rec.verify = "skipped";
+      }
     } catch (err) {
       rec.error = describeError(err);
       log(`  ✗ ${task.branch}: ${rec.error}`);
     }
     return rec;
-  });
+  }
 
   const report: FanOutReport = {
     base: baseBranch,
@@ -348,6 +492,8 @@ export async function fanOut(o: FanOutOptions): Promise<FanOutReport> {
     empty: [],
     failed: [],
     worktreesKept: [],
+    pruned,
+    digest: digestPath,
   };
 
   // ---- Phase 2: full loop — sequentially merge each committed branch into target ----
@@ -435,7 +581,20 @@ export async function fanOut(o: FanOutOptions): Promise<FanOutReport> {
       log(`  ⚠ left on '${targetBranch}': ${describeError(err)}`);
     }
   }
-  report.worktreesKept = o.keepWorktrees ? runs.filter((r) => r.committed).map((r) => r.path) : [];
+  // Failed children retain their worktree even without --keep-worktrees. Report
+  // what git actually retained, not only the user's successful-task preference.
+  const retainedPaths = new Set(git(["worktree", "list", "--porcelain"], root)
+    .split("\n").filter((line) => line.startsWith("worktree ")).map((line) => line.slice(9)));
+  report.worktreesKept = runs.filter((r) => retainedPaths.has(r.path)).map((r) => r.path);
+  digest({
+    event: "report",
+    merged: report.merged.map((r) => r.branch),
+    prOpened: report.prOpened.map((r) => r.branch),
+    committedNotMerged: report.committedNotMerged.map((r) => r.branch),
+    conflicted: report.conflicted.map((r) => r.branch),
+    empty: report.empty.map((r) => r.branch),
+    failed: report.failed.map((r) => ({ branch: r.branch, error: r.error })),
+  });
   return report;
 }
 

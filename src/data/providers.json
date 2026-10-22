@@ -1,4 +1,12 @@
 {
+  "orcarouter": {
+    "baseUrl": "https://api.orcarouter.ai/v1",
+    "authEnv": "ORCAROUTER_API_KEY",
+    "defaultModel": "qwen/qwen3.8-27b-free",
+    "toolCalling": true,
+    "notes": "Third-party OpenAI-compatible router, verified live 2026-08-27: GET /v1/models returns 193 entries, no auth required for the listing itself. Tool-calling confirmed working with a real tool_calls response on qwen/qwen3.8-27b-free (backed by vllm-0.27.1, model field reports 'Qwen/Qwen3.8-27B'). Free-tier ids confirmed present: orcarouter/free, qwen/qwen3.8-27b-free, tencent/hy3-free, deepseek/deepseek-v4-flash-free. Paid tier: orcarouter/fusion and orcarouter/fusion-mini (both 1M context), orcarouter/fusion-flash (200K context), orcarouter/auto. The catalog also lists many first-party-looking ids (e.g. anthropic/claude-fable-5) with marketing-style descriptions — this is a router proxying to upstream hosts, not a source of truth on what a given id actually routes to; verify a specific id with `under doctor --deep` before trusting it for real work. Free-tier rate limits, if any, not yet characterized — run more than once before assuming no daily cap exists.",
+    "privacy": "Not audited by this repo. No retention/training policy has been read; treat as an unaudited third-party proxy — code sent through it should be assumed logged somewhere upstream until verified otherwise."
+  },
   "openrouter": {
     "baseUrl": "https://openrouter.ai/api/v1",
     "authEnv": "OPENROUTER_API_KEY",

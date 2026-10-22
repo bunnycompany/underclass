@@ -29,7 +29,7 @@
 # files, and a plugin that double-wraps its own widget wedges the Tab key.
 (( ${+DANGER_PLUGIN_LOADED} )) && return 0
 typeset -g DANGER_PLUGIN_LOADED=1
-typeset -g DANGER_PLUGIN_VERSION=0.1.0-alpha.1
+typeset -g DANGER_PLUGIN_VERSION=0.0.1-alpha.2
 
 # --- configuration ------------------------------------------------------------
 # All overridable from .zshrc *before* sourcing this file.

@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { runOneAgent, type AgentContext } from "./agent.js";
-import type { AgentOptions, AgentRecord, Budget, WorkflowHooks } from "./types.js";
+import { branchSha } from "../git.js";
+import type { AgentCallResult, AgentOptions, AgentRecord, Budget, WorkflowHooks } from "./types.js";
+import { startActivityBatch } from "../activity.js";
 
 /**
  * Runaway backstop, not a design limit. A workflow that has spawned this many
@@ -246,16 +248,17 @@ export class WorkflowRuntime {
       }
     };
 
-    const agent = async (prompt: string, opts: AgentOptions = {}): Promise<any> => {
+    const agent = async (prompt: string, opts: AgentOptions = {}): Promise<AgentCallResult> => {
       const withPhase: AgentOptions = { ...opts, phase: opts.phase ?? this.currentPhase };
 
-      const cached = this.opts.replay?.(prompt, withPhase);
+      const cached = opts.replay === false ? null : this.opts.replay?.(prompt, withPhase);
       if (cached) {
         this.records.push(cached.record);
+        this.nextId = Math.max(this.nextId, cached.record.id + 1);
         // Carried into the new run's journal too, or resuming a resumed run
         // would find only the agents that re-ran and repeat everything else.
         this.opts.onRecord?.(cached.record, cached.value, prompt, withPhase);
-        return cached.value;
+        return { ...cached, replayed: true };
       }
 
       // Checked here and again after acquire(). Here alone is useless under
@@ -271,7 +274,16 @@ export class WorkflowRuntime {
       try {
         checkLimits();
         this.spawned++;
+        // A pinned agent may commit its own work, leaving commitAll() nothing
+        // to save. Keep that git evidence in the journal as well as auto-commits.
+        const pinnedHead = (): string | undefined => {
+          if (!opts.worktree) return undefined;
+          try { return branchSha(opts.worktree.path, "HEAD"); } catch { return undefined; }
+        };
+        const base = pinnedHead();
         const { value, record } = await runOneAgent(this.opts.ctx, this.nextId++, prompt, withPhase);
+        const head = pinnedHead();
+        if (base && head && base !== head) record.checkpoint = { base, head };
         // Only successful agents feed the width tuner. A failure's duration
         // measures the failure path, not the endpoint's pace — and the fast
         // ones (a refused worktree dies in single-digit ms) would poison the
@@ -282,9 +294,9 @@ export class WorkflowRuntime {
         this.opts.onRecord?.(record, value, prompt, withPhase);
         if (record.status === "failed") {
           log(`  ✗ ${record.label}: ${record.error}`);
-          return null;
+          return { value: null, record, replayed: false };
         }
-        return value;
+        return { value, record, replayed: false };
       } finally {
         this.release();
       }
@@ -300,19 +312,28 @@ export class WorkflowRuntime {
       this.inFlightAgents.add(p as Promise<unknown>);
       return p.finally(() => this.inFlightAgents.delete(p as Promise<unknown>)) as Promise<T>;
     };
-    const trackedAgent = (prompt: string, opts?: AgentOptions) => track(agent(prompt, opts));
+    const trackedAgent = (prompt: string, opts?: AgentOptions) => track(agent(prompt, opts).then((out) => out.value));
+    const agentWithRecord = (prompt: string, opts?: AgentOptions) => track(agent(prompt, opts));
 
-    const parallel = async <T>(thunks: Array<() => Promise<T>>): Promise<Array<T | null>> =>
+    const parallel = async <T>(thunks: Array<() => Promise<T>>): Promise<Array<T | null>> => {
       // Never rejects: one dead agent must not discard every sibling's work.
       // Callers filter(Boolean) — which the failure path makes visible, unlike
       // an exception that takes the whole barrier down with it.
-      Promise.all(thunks.map((t) => Promise.resolve().then(t).catch(() => null)));
+      const batch = startActivityBatch(this.currentPhase || "workflow parallel", thunks.length);
+      try {
+        return await Promise.all(thunks.map((t) => Promise.resolve().then(t).then(
+          (value) => { batch.settle(true); return value; },
+          () => { batch.settle(false); return null; },
+        )));
+      } finally { batch.finish(); }
+    };
 
     const pipeline = async (
       items: any[],
       ...stages: Array<(prev: any, item: any, index: number) => any>
-    ): Promise<any[]> =>
-      Promise.all(
+    ): Promise<any[]> => {
+      const batch = startActivityBatch(this.currentPhase || "workflow pipeline", items.length);
+      try { return await Promise.all(
         items.map(async (item, index) => {
           let value: any = item;
           for (let depth = 0; depth < stages.length; depth++) {
@@ -325,15 +346,23 @@ export class WorkflowRuntime {
               value = await stageDepth.run(depth + 1, () => stage(value, item, index));
             } catch {
               // Drop this item and skip its remaining stages; the rest carry on.
+              batch.settle(false);
               return null;
             }
           }
+          batch.settle(true);
           return value;
         }),
-      );
+      ); } finally { batch.finish(); }
+    };
 
     return {
       agent: trackedAgent,
+      agentWithRecord,
+      fail: (message, value) => {
+        this.fatal ??= message;
+        return value;
+      },
       parallel,
       pipeline,
       phase: (title: string) => {

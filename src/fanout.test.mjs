@@ -2,7 +2,7 @@
 //   node packages/under/src/fanout.test.mjs
 // Runs against packages/under/dist (build first); UNDER_DIST overrides that.
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -569,6 +569,77 @@ await test("G3 the ordinary case still merges (control)", async () => {
   });
   assert(report.merged.length === 1, `expected merged, got ${JSON.stringify(report)}`);
   assert(report.failed.length === 0, "a well-behaved agent must not be failed");
+});
+
+
+// ---- verify, digest, stale-worktree pruning ----
+await test("a task whose verify fails is preserved and never merged", async () => {
+  const repo = makeRepo();
+  const report = await fanOut({
+    repoDir: repo,
+    tasks: [{ branch: "feat/bad", prompt: "p" }],
+    runner: stubRunner,
+    verify: "test -f nope.txt",
+  });
+  assert(report.failed.length === 1, `expected the task in failed, got ${JSON.stringify(report)}`);
+  assert(/verify failed/.test(report.failed[0].error ?? ""), `error should name the verify: ${report.failed[0].error}`);
+  assert(report.failed[0].verify === "failed", "record should carry the verify outcome");
+  assert(report.merged.length === 0, "a task that fails verify must not merge");
+  assert(existsSync(report.failed[0].path), "the worktree must be preserved for review");
+  assert(git(["branch", "--list", "feat/bad"], repo) !== "", "the branch must be preserved");
+});
+
+await test("a task whose verify passes merges as before", async () => {
+  const repo = makeRepo();
+  const report = await fanOut({
+    repoDir: repo,
+    tasks: [{ branch: "feat/good", prompt: "p" }],
+    runner: stubRunner,
+    verify: "test -f feat_good.txt",
+  });
+  assert(report.merged.length === 1, `expected merged, got ${JSON.stringify(report)}`);
+  assert(report.merged[0].verify === "passed", "record should carry the verify outcome");
+});
+
+await test("a stale zero-commit worktree from an earlier run is pruned before fanning out", async () => {
+  const repo = makeRepo();
+  const wtDir = join(repo, ".underclass", "worktrees");
+  mkdirSync(wtDir, { recursive: true });
+  git(["worktree", "add", "-b", "fan/old", join(wtDir, "fan-old"), "main"], repo);
+  // A sibling with real work must survive.
+  git(["worktree", "add", "-b", "fan/keep", join(wtDir, "fan-keep"), "main"], repo);
+  writeFileSync(join(wtDir, "fan-keep", "work.txt"), "unsaved\n");
+  const report = await fanOut({ repoDir: repo, tasks: [{ branch: "feat/x", prompt: "p" }], runner: stubRunner });
+  assert(report.pruned.length === 1 && /fan\/old/.test(report.pruned[0]), `expected fan/old pruned, got ${JSON.stringify(report.pruned)}`);
+  assert(git(["branch", "--list", "fan/old"], repo) === "", "the stale branch should be deleted");
+  assert(git(["branch", "--list", "fan/keep"], repo) !== "", "a worktree with uncommitted work must be kept");
+  assert(existsSync(join(wtDir, "fan-keep", "work.txt")), "the kept worktree's file must be intact");
+  assert(report.merged.length === 1, "the run itself should still merge its task");
+});
+
+await test("pruneStale: false leaves stale worktrees alone", async () => {
+  const repo = makeRepo();
+  const wtDir = join(repo, ".underclass", "worktrees");
+  mkdirSync(wtDir, { recursive: true });
+  git(["worktree", "add", "-b", "fan/old", join(wtDir, "fan-old"), "main"], repo);
+  const report = await fanOut({ repoDir: repo, tasks: [{ branch: "feat/x", prompt: "p" }], runner: stubRunner, pruneStale: false });
+  assert(report.pruned.length === 0, "nothing should be pruned");
+  assert(git(["branch", "--list", "fan/old"], repo) !== "", "the stale branch should survive");
+});
+
+await test("fan-out writes a digest with a line per task and a final report line", async () => {
+  const repo = makeRepo();
+  const report = await fanOut({
+    repoDir: repo,
+    tasks: [{ branch: "feat/a", prompt: "p" }, { branch: "feat/b", prompt: "p" }],
+    runner: stubRunner,
+  });
+  assert(report.digest && existsSync(report.digest), "digest path should exist");
+  const lines = readFileSync(report.digest, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert(lines[0].event === "start" && lines[0].tasks.length === 2, "first line is the start record");
+  const taskLines = lines.filter((l) => l.event === "task");
+  assert(taskLines.length === 2 && taskLines.every((l) => l.committed), `expected 2 task lines with commits: ${JSON.stringify(taskLines)}`);
+  assert(lines[lines.length - 1].event === "report" && lines[lines.length - 1].merged.length === 2, "last line is the report");
 });
 
 for (const dir of temps) rmSync(dir, { recursive: true, force: true });

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230A0A0A'/%3E%3Cpath d='M7 6h18v3H7zm0 6h4v7c0 1.7 1.3 3 3 3h4c1.7 0 3-1.3 3-3v-7h4v7c0 3.9-3.1 7-7 7h-4c-3.9 0-7-3.1-7-7v-7z' fill='%23E6E6E6'/%3E%3C/svg%3E" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>danger olympics — historical internal fixture results</title>
+<meta name="description" content="Historical Under fixture results and their limitations. Internal regression evidence, not a SWE-bench leaderboard or alpha.2 capability claim.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <div class="head">
+    <b>danger olympics</b>
+    <span><a href="/">← permanent.sh</a></span>
+  </div>
+
+  <h1>What we measured with <strong>under</strong>.</h1>
+
+  <p class="lede">Every model ran tasks from the same internally authored 40-task
+    regression suite through the same harness. Ratings are Bradley–Terry over the tasks each pair shared, on an
+    Elo-like scale anchored at 1000, with bootstrap confidence intervals.
+      <em>This is an internal snapshot, not an independent benchmark leaderboard.
+      Rows that failed provenance checks are struck, not deleted.</em></p>
+
+  <section>
+    <h2>Historical fixture snapshot</h2>
+    <p class="note">Snapshot of 2026-08-06, re-audited 2026-08-07. One model
+      retained row passed that historical provenance audit. The original ratings
+      are shown for the record; with the other rows disqualified, they do not
+      support a current ranking. These are not alpha.2 results.</p>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>model</th><th class="n">rating (95% CI)</th><th class="n">solved</th><th class="n">median time</th><th>provenance</th></tr></thead>
+      <tbody>
+        <tr class="rated"><td>gemma-4-26b-a4b-qat</td><td class="n">1061 [991–1141]</td><td class="n">29/36</td><td class="n">162s</td><td class="why">clean — runs of 2026-07-29, after the provider-path fix</td></tr>
+        <tr class="struck"><td><span class="x">MiniMax-M2.7 (local build)</span></td><td class="n"><span class="x">1003 [929–1086]</span></td><td class="n"><span class="x">27/40</span></td><td class="n"><span class="x">277s</span></td><td class="why">struck — measured the same day the provider-path bug was fixed; cannot be shown to postdate it. Re-run pending.</td></tr>
+        <tr class="struck"><td><span class="x">gemma-4-12b (two variants)</span></td><td class="n"><span class="x">968 [871–1072]</span></td><td class="n"><span class="x">7/10</span></td><td class="n"><span class="x">24–36s</span></td><td class="why">struck — runs of 2026-07-24 went through an invocation shape later shown broken; the numbers cannot be interpreted. Retracted.</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>External repository benchmark status</h2>
+    <p class="note">No scored SWE-bench result is published. A useful result needs
+      agents to run in the task's real environment and every scored attempt to receive an
+      official grading verdict, including failures. Host-only attempts and ungraded patches
+      are not verified solves. We
+      will publish a number only with the task selection, dataset revision,
+      model, run count, controls, execution setup, and grading provenance.
+      The historical 37/40 result in the <a href="/releases">release log</a> is from
+      our own fixtures, not SWE-bench. No competitive alpha.2 result is claimed.</p>
+  </section>
+
+  <section>
+    <h2>Read every number against the floor</h2>
+    <div class="row wide"><i>—</i><span>A do-nothing agent scores 0/40 on this suite — but a model-free
+      search-and-replace script scores <b>12/40</b>. That 30% baseline shows how easy parts
+      of this small suite are; it is not a universal lower bound on performance.</span></div>
+    <div class="row wide"><i>—</i><span>Confidence intervals show uncertainty. Overlap alone
+      does not establish a tie or replace a paired comparison on valid runs.</span></div>
+    <div class="row wide"><i>—</i><span>Provenance checks can reject missing metadata or changed
+      builds. They cannot prove a benchmark measures real task completion; invocation and
+      grader validity still need review.</span></div>
+  </section>
+
+  <section>
+    <h2>Research is not a release score</h2>
+    <p class="note">ARC-AGI evaluation was previously announced here; no result is presented
+      in this release. DM-JEPA 1.7 terminal triage is separate shadow-only source research:
+      24 handwritten development cases, static rules 19/24, model rankings 1/24 and a hypothetical
+      hybrid 15/24. Those are not real terminal data or completed coding tasks, and do not
+      justify default promotion. Older 1.5 retrieval results measure a different experiment.</p>
+    <p class="note">The later real-session pilot used 51 scored incidents plus three
+      ambiguity controls, with labels frozen before inference. In its reserved 15-case
+      cwd group, static next-action rules scored 14/15 and JEPA 2–3/15 across three
+      context formats; the hypothetical hybrid added no evaluation wins. This is private
+      diagnostic-action replay, not proof of successful repairs or a public capability score.</p>
+    <p class="note">Bun and Deno startup probes likewise measure offline CLI startup, not
+      agent correctness or model speed. The <a href="/releases">release notes</a> separate
+      those experiments from the frozen alpha.2 Node checks.</p>
+  </section>
+
+  <section>
+    <h2>Why the strikethroughs stay</h2>
+    <p class="note">This project once believed the struck measurements. The provider bug that
+      invalidated them was found by logging the wire, not by anything the results file showed — the
+      numbers looked perfectly plausible. Deleting them would teach nothing; leaving them up, with
+      reasons, preserves the correction. It does not turn the surviving row into an
+      independent capability benchmark.</p>
+  </section>
+
+  <footer>
+    <span>method: Bradley–Terry, bootstrap CIs, provenance-gated</span>
+    <span><a href="/">permanent.sh</a></span>
+  </footer>
+
+</div>
+</body>
+</html>

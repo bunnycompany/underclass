@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230A0A0A'/%3E%3Cpath d='M7 6h18v3H7zm0 6h4v7c0 1.7 1.3 3 3 3h4c1.7 0 3-1.3 3-3v-7h4v7c0 3.9-3.1 7-7 7h-4c-3.9 0-7-3.1-7-7v-7z' fill='%23E6E6E6'/%3E%3C/svg%3E" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>underclass — release log</title>
+<meta name="description" content="Underclass release history and benchmark evidence, with limitations and provenance stated plainly.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <div class="head">
+    <b><a href="/">underclass</a></b>
+    <span>release log · <a href="/olympics">danger olympics</a></span>
+  </div>
+
+  <h1>What changed, and what the evidence <strong>shows</strong>.</h1>
+
+  <p class="lede">A release log paired with benchmark evidence. We distinguish
+    internal regression checks from external software-engineering evaluations,
+    and label small or exploratory runs for what they are.</p>
+
+  <section>
+    <h2>0.0.1-alpha.2 — candidate, not published</h2>
+    <p class="note">A more usable terminal session: streaming Markdown, editable follow-up
+      input, paste and attachment handling, visible child-agent activity, and bounded failure
+      recovery. The candidate requires Node.js 22.19 or newer and adds automatic, offline
+      shell setup on direct global npm registry/tarball installs on macOS and Linux
+      for non-root users outside CI. Bash gets command shortcuts; only Zsh gets the full
+      helper. A one-time model connection is still needed;
+      shell setup does not add an API key or start paid inference.</p>
+    <p class="note"><code>npm install -g underclass@alpha</code> still installs
+      <code>0.1.0-alpha.1</code>; <code>latest</code> points there too. The permanent.sh
+      installer default also remains the published alpha.1 tarball.
+      The owner-selected <code>0.0.1-alpha.2</code> version returns to the intended numbering;
+      it sorts below alpha.1 in SemVer. After publication, use the <code>alpha</code> tag or
+      exact version. The existing published version remains unchanged.</p>
+    <div class="row wide"><i>verified</i><span>Targeted checks passed: 14 onboarding unit tests,
+      real macOS Bash/Zsh checks, and a real Linux x86_64 container with Node 22.23.2 and
+      npm 10.9.8 covering global install, shell setup, commands, and undo. Both installers
+      passed 34 mock tests. These are onboarding results, not a final release test total
+      or live-model certification.</span></div>
+    <div class="row wide"><i>pilot</i><span>Night Person completed 2/2 steps in 16m12s in a
+      supervised daytime run on an earlier build. The retained 18 tests and independent checks
+      passed. This was not a full-night run. It used 79,470 output tokens against a 60,000 soft
+      budget; agents already running are not hard-capped.</span></div>
+    <div class="row wide"><i>limits</i><span>No competitive SWE-bench claim, all-platform install
+      certification, or graphical-terminal clipboard certification follows from these checks.
+      Automatic setup is not certified for npx, local installs, source links, or Windows.
+      Full SDK upgrade validation is pending. The final artifact is not yet frozen;
+      its hash and release test total will be recorded after final verification.</span></div>
+    <p class="note">Final artifact status:</p>
+    <pre>Not frozen — full SDK upgrade validation pending.</pre>
+    <p class="note">The alpha.2 source export is prepared locally; publication is still pending.
+      The <a href="https://github.com/bunnycompany/underclass">public repository</a> uses a
+      single-package layout and does not yet represent this candidate. No GitHub release
+      object has been published.</p>
+  </section>
+
+  <!-- ── the metric ── -->
+  <section>
+    <h2>What we measure</h2>
+    <p class="note">Runs can record solved tasks, elapsed time, token usage,
+      model, and execution setup. These are separate measurements: token counts
+      are not dollar cost, and neither token count nor step count is a direct
+      measurement of energy. Hardware, model pricing, prompts, and task selection
+      all affect comparisons.</p>
+    <p class="note">The <a href="/olympics">danger olympics</a> is an
+      experimental, internally maintained comparison—not an independent
+      leaderboard. External benchmark results will be published only with the
+      dataset revision, selected tasks, model, run count, grading method, and
+      execution environment.</p>
+  </section>
+
+  <!-- ── the benchmark, version over version ── -->
+  <section>
+    <h2>Internal regression snapshot</h2>
+    <p class="note">This is one historical run of our own regression suite, not
+      an external capability benchmark, SWE-bench result, or a release-to-release comparison.</p>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>era</th><th class="n">solved</th><th class="n">token usage</th><th class="n">median time</th><th>comparison</th></tr></thead>
+      <tbody>
+        <tr><td>alpha.1 development</td><td class="n">37 / 40</td><td class="n">90k tokens</td><td class="n">48s</td><td>single historical run</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="note">Measured 2026-08-11 on <code>gemma-4-26b-a4b-qat</code>.
+      The run used a local model; no hosted API charge was attributed. Hardware,
+      electricity, and total cost were not measured.</p>
+    <p class="note">Read it honestly, though. This is <em>our own</em> 40-task
+      suite: a regression net, not a capability claim. A model-free
+      search-and-replace script scores 12/40 on it, a <b>30% model-free baseline</b>.
+      Only 18 of 40 tasks cleared the historical item-analysis threshold for
+      discrimination. It is one run, so uncertainty is large. It is a regression check,
+      not evidence that Under outperforms another agent or generalizes to harder
+      repositories.</p>
+  </section>
+
+  <!-- ── the log ── -->
+  <section>
+    <h2>Releases</h2>
+
+    <div class="row"><i>since alpha.1</i><span>A parallel Rust rewrite reached
+      its own alpha — same idea, one static binary, no runtime to install
+      first, cross-compiling clean to the musl targets iSH and armhf boards
+      need. Not merged into <code>under</code> yet, and not everything on
+      that branch is proven on real hardware. On the TypeScript side: a real connection bug fixed
+      (a stale HTTP/2 session could fail a request with no useful error),
+      <code>--free</code> given a genuine fallback instead of repeating the
+      same rate-limited model, and <code>under login openrouter</code> to
+      stop asking for an env var every session. Full account in the
+      local changelog; the public source export is pending.</span><s>2026-08-24</s></div>
+
+    <div class="row"><i>0.1.0-alpha.1</i><span>First alpha. One binary, two modes:
+      <code>under</code> (the agent) and <code>under danger</code> (the
+      terminal helper). Runs on models you already have. In the run-up, seven
+      failure modes that could silently eat your work were fixed and
+      regression-tested — the full list is in the
+      local changelog.</span><s>2026-08-07</s></div>
+  </section>
+
+  <!-- ── what's next ── -->
+  <section>
+    <h2>Research and experimental features</h2>
+    <p class="note">Offline <code>--help</code> startup medians were 96 ms for Bun,
+      260 ms for Node and 131 ms for asset-inclusive compiled Deno: five measured
+      repetitions after a warmup, warm caches, one shared macOS host. These are startup
+      measurements, not full-agent correctness or task-speed results. Node remains supported;
+      alternative runtimes remain experimental.</p>
+    <p class="note">The Bun follow-up reproduced and fixed a specific child-launch bug:
+      without preceding options, a flag-shaped prompt could become CLI help instead of an
+      agent request. The new runner checks pass 26/26 on both Node and Bun 1.4; fifty
+      fixed-runner/frozen-CLI stub cases preserved the intended prompts. This does not
+      switch the default runtime or certify interactive Bun parity.</p>
+    <p class="note">The current candidate includes the opt-in DM-JEPA 1.7 triage bridge, not
+      model weights or the Python scorer. It needs an explicitly started loopback sidecar,
+      retains the static diagnosis, and does not route normal agent requests.
+      On 24 handwritten development cases, static rules
+      scored 19/24, model rankings 1/24 and a hypothetical hybrid 15/24. This is not real terminal
+      data and does not justify a default change. Earlier 1.5 retrieval experiments do not
+      benchmark 1.7 or completed coding tasks.</p>
+    <p class="note">A subsequent real-session replay scored 51 incidents and kept three
+      ambiguous cases as separate controls. On a reserved 15-incident cwd group, the
+      handcrafted next-action baseline scored 14/15; JEPA scored 3/15 with current output,
+      2/15 with prior context, and 3/15 with a failure-first decision card. The hypothetical
+      hybrid added no evaluation wins. Development gains did not establish generalization.
+      Labels were frozen before inference, but this small private corpus is not an
+      independently curated public benchmark. All three candidate orders agreed;
+      486 calls are not 486 independent tasks. JEPA remains experimental.</p>
+    <p class="note">The October 19 follow-up matched the official adapter's text and token
+      inputs, tested different representations, and evaluated task adaptation on new cases.
+      It found no dependable routing advantage. In a separate eight-task authored repair
+      experiment, concrete candidate descriptions changed search order, but the original
+      model's first choice verified on only 3/8 tasks, matching the simple static baseline.
+      Those are development controls, not a competitive benchmark or a release performance claim.</p>
+  </section>
+
+  <footer>
+    <span>AGPL-3.0 · your code stays yours</span>
+    <span><a href="/">permanent.sh</a> · <a href="https://underclass.tech">underclass.tech</a></span>
+  </footer>
+
+</div>
+</body>
+</html>

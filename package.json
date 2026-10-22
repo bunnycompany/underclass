@@ -1,20 +1,21 @@
 {
   "name": "underclass",
-  "version": "0.1.0-alpha.1",
+  "version": "0.0.1-alpha.2",
   "description": "Local-first coding agent (under) and an AI-assisted command runner (danger). Works with any OpenAI-compatible endpoint.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "bin": {
-    "under": "dist/index.js",
-    "danger": "dist/danger.js"
+    "under": "dist/index.js"
   },
   "main": "dist/index.js",
   "files": [
     "dist",
-    "!dist/**/*.map"
+    "!dist/**/*.map",
+    "scripts/postinstall.mjs"
   ],
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "tag": "alpha"
   },
   "keywords": [
     "ai",
@@ -29,20 +30,32 @@
     "developer-tools"
   ],
   "scripts": {
+    "postinstall": "node scripts/postinstall.mjs",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
     "prepack": "npm run clean && npm run build",
     "dev": "tsc -p tsconfig.json --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node src/tools/edit-tools.test.mjs && node src/fanout.test.mjs && node src/workflow.test.mjs && node src/stall.test.mjs && node src/pool.test.mjs && node src/sched.test.mjs && node src/acceptance.test.mjs && node src/config.test.mjs && node src/shell/shell-rules.test.mjs && node src/shell/danger-why.test.mjs"
+    "test:release": "node scripts/verify-public.mjs && node --test --test-concurrency=2 src/agent-loop.test.mjs src/interrupt.test.mjs src/attachments.test.mjs src/doctor.test.mjs src/activity.test.mjs src/display.test.mjs src/repl-input.test.mjs src/live-repl.test.mjs src/terminal-screen.test.mjs src/workflow-retry-safety.test.mjs src/overnight-recovery.test.mjs src/shell/triage.test.mjs src/install-setup.test.mjs src/run-evidence.test.mjs src/runtime-launch.test.mjs src/provenance.test.mjs src/prompt-progress.test.mjs src/usage.test.mjs src/workflow-progress.test.mjs src/operating-context.test.mjs src/operating-context-wire.test.mjs src/model-protocol.test.mjs src/planner-routing.test.mjs src/provider-error.test.mjs src/tool-access.test.mjs src/tool-access-wire.test.mjs",
+    "test:package": "node scripts/smoke-tarball.mjs",
+    "test:site": "node --test site/*.test.mjs"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "^0.80.10",
-    "typebox": "1.1.38"
+    "@earendil-works/pi-coding-agent": "1.3.0",
+    "@mariozechner/clipboard": "0.3.9",
+    "chalk": "^5.6.2",
+    "marked": "^18.0.11",
+    "typebox": "1.1.38",
+    "undici": "8.10.2"
   },
   "devDependencies": {
-    "typescript": "^5.6.0",
-    "@types/node": "^22.0.0"
+    "@types/marked": "^6.0.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  },
+  "optionalDependencies": {
+    "@vscode/ripgrep": "^1.18.0",
+    "playwright": "1.62.1"
   },
   "engines": {
     "node": ">=22.19.0"
@@ -51,7 +64,7 @@
     "type": "git",
     "url": "git+https://github.com/bunnycompany/underclass.git"
   },
-  "homepage": "https://permanent.sh",
+  "homepage": "https://github.com/bunnycompany/underclass#readme",
   "bugs": {
     "url": "https://github.com/bunnycompany/underclass/issues"
   }

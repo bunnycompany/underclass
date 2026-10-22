@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { underDir, loadPresets, checkEndpoint, type ProviderPreset } from "./config.js";
+import { findRipgrep } from "./tools/search-runner.js";
 
 /**
  * Guided first-run setup.
@@ -116,9 +117,8 @@ export async function runSetup(cwd: string): Promise<number> {
       return 1;
     }
     console.log(`${have("git") ? C.green("✓") : C.red("✗")} git${have("git") ? "" : `  ${C.dim("— required")}`}`);
-    console.log(
-      `${have("rg") ? C.green("✓") : C.yellow("!")} ripgrep${have("rg") ? "" : `  ${C.dim("— optional; without it repo_search finds nothing. brew install ripgrep")}`}`,
-    );
+    const rgAvailable = have("rg") || findRipgrep() !== null;
+    console.log(`${rgAvailable ? C.green("✓") : C.yellow("!")} ripgrep${rgAvailable ? "" : `  ${C.dim("— bundled when optional dependencies install; slower grep/find fallback available")}`}`);
 
     // ---- 2. Find somewhere to run a model ---------------------------------
     console.log(`\n${C.bold("Looking for a model endpoint…")}`);

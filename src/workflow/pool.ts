@@ -30,7 +30,7 @@ const LOCAL_PROVIDER_PREFIXES = ["custom/", "lmstudio/", "ollama/", "danger/"];
 
 /**
  * Parse "model[@baseUrl][*weight]" — e.g.
- * "google/gemma-4-26b@http://gpu-box.local:1234/v1*3".
+ * "google/gemma-4-26b@http://gpu-host:1234/v1*3".
  *
  * Split from the right: model ids contain '/' freely but never '@' or '*',
  * so the LAST '*' is the weight separator and the LAST '@' before it starts

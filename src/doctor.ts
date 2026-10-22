@@ -2,9 +2,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { checkEndpoint, DEFAULT_DANGER_BASE, DEFAULT_GUEST_KEY, LMSTUDIO_BASE, OLLAMA_BASE } from "./config.js";
+import { checkEndpoint, DEFAULT_DANGER_BASE, LMSTUDIO_BASE, OLLAMA_BASE } from "./config.js";
 import { loadModelMap, TIERS, tierModel } from "./model-map.js";
 import { inspectProject } from "./project-rules.js";
+import { findRipgrep } from "./tools/search-runner.js";
 
 /**
  * Preflight health check.
@@ -63,12 +64,13 @@ function toolChecks(): Check[] {
     ...(git ? {} : { fix: "Install git (xcode-select --install on macOS)" }),
   });
 
-  const rg = cmdVersion("rg");
+  const systemRg = cmdVersion("rg");
+  const rg = systemRg ?? (findRipgrep() ? "bundled ripgrep" : null);
   out.push({
     name: "ripgrep",
     status: rg ? "ok" : "warn",
-    detail: rg ?? "not found — repo_search returns nothing without it",
-    ...(rg ? {} : { fix: "brew install ripgrep   # or: cargo install ripgrep" }),
+    detail: rg ?? "not found — repo_search uses a slower grep/find fallback",
+    ...(rg ? {} : { fix: "Install underclass with optional dependencies, or install ripgrep: brew install ripgrep" }),
   });
 
   const gh = cmdVersion("gh");
@@ -366,7 +368,7 @@ async function probeEndpoint(
   return out;
 }
 
-function mapChecks(cwd: string): Check[] {
+async function mapChecks(cwd: string, offline = false): Promise<Check[]> {
   const out: Check[] = [];
   const map = loadModelMap(cwd);
   const hasMap = Object.keys(map.models).length > 0 || map.tiers;
@@ -379,12 +381,59 @@ function mapChecks(cwd: string): Check[] {
     });
     return out;
   }
-  const tiers = TIERS.filter((t) => tierModel(map, t));
+
+  if (offline) {
+    out.push({ name: "model map", status: "skip", detail: "loaded; reachability not probed (--offline)" });
+    return out;
+  }
+
+  // Resolve every tier to its (endpoint, model) and probe each endpoint.
+  // Tier metadata is read-only here — we never write the map from doctor,
+  // which keeps this command's contract "report, don't mutate" intact. The
+  // repair lives in `under fix-map`, suggested as the fix below whenever a
+  // tier proves dead. That split matters: doctor is run repeatedly (often
+  // before risky operations) and a silent edit there would surprise users
+  // who expected a read-only check.
+  const probed: Array<{ tier: string; ok: boolean; detail: string }> = [];
+  for (const tier of TIERS) {
+    const resolved = tierModel(map, tier);
+    if (!resolved) {
+      probed.push({ tier, ok: false, detail: "tier undefined" });
+      continue;
+    }
+    const url = resolved.baseUrl;
+    if (!url) {
+      // Bare "provider/model" — relies on a provider preset; cannot probe
+      // generically. Trust the resolved target.
+      probed.push({ tier, ok: true, detail: `${resolved.model} (provider preset)` });
+      continue;
+    }
+    const err = await checkEndpoint(url);
+    probed.push({
+      tier,
+      ok: !err,
+      detail: err ? err.split("\n")[0]! : `${resolved.model} reachable`,
+    });
+  }
+
+  const okTiers = probed.filter((p) => p.ok).map((t) => t.tier);
+  const badTiers = probed.filter((p) => !p.ok);
+  if (!okTiers.length && !badTiers.length) {
+    out.push({
+      name: "model map",
+      status: "warn",
+      detail: "loaded, but no tier resolves to a model",
+      fix: "Check that each tier's `endpoint` names a key in `endpoints`",
+    });
+    return out;
+  }
   out.push({
     name: "model map",
-    status: tiers.length ? "ok" : "warn",
-    detail: tiers.length ? `tiers: ${tiers.join(", ")}` : "loaded, but no tier resolves to a model",
-    ...(tiers.length ? {} : { fix: "Check that each tier's `endpoint` names a key in `endpoints`" }),
+    status: okTiers.length ? (badTiers.length ? "warn" : "ok") : "fail",
+    detail: okTiers.length
+      ? `live: ${okTiers.join(", ")}` + (badTiers.length ? ` — dead: ${badTiers.map((t) => t.tier).join(", ")}` : "")
+      : `every tier is dead (${badTiers.map((t) => `${t.tier}: ${t.detail}`).join("; ")})`,
+    ...(badTiers.length ? { fix: "under fix-map   # rewrites dead tiers to a live OpenRouter :free model when OPENROUTER_API_KEY is set" } : {}),
   });
   return out;
 }
@@ -408,7 +457,7 @@ export async function runDoctor(
     ...toolChecks(),
     ...repoChecks(cwd),
     ...projectChecks(cwd),
-    ...mapChecks(cwd),
+    ...(await mapChecks(cwd, opts.offline)),
     ...containerChecks(opts.benchmark === true),
   ];
 
@@ -422,19 +471,27 @@ export async function runDoctor(
     // with a working LM Studio off to fix something that isn't broken.
     targets.push({ label: `LM Studio (${LMSTUDIO_BASE})`, url: LMSTUDIO_BASE, required: false });
     targets.push({ label: `Ollama (${OLLAMA_BASE})`, url: OLLAMA_BASE, required: false });
-    // The zero-config default MUST be probed, because it is what a bare
-    // `under "task"` will actually use. Omitting it made doctor tell every
-    // new user with no local server "under cannot run without one" while the
-    // default endpoint was up and the agent would have worked — the worst
-    // possible first-run message, since it sends someone off to install a
-    // model server they did not need.
-    const dangerBase = process.env.UNDERCLASS_API_BASE ?? DEFAULT_DANGER_BASE;
-    targets.push({
-      label: `danger.plus (${dangerBase})`,
-      url: dangerBase,
-      key: process.env.DANGER_API_KEY ?? DEFAULT_GUEST_KEY,
-      required: false,
-    });
+    // This USED to be probed unconditionally, because danger.plus used to be
+    // the zero-config default and a bare `under "task"` would actually use
+    // it. It no longer is (GO-LIVE.md §2.1 / root CLAUDE.md P5-2:
+    // api.danger.plus is unauthenticated and answers with no key check at
+    // all, so shipping a shared guest key as the silent default meant every
+    // fresh install sent code to a public gateway with nobody asking for
+    // it) — config.ts now requires a real key before "danger" is even live,
+    // let alone auto-selected. Probing it here anyway, with no key, would
+    // report on a host `under` itself would never actually contact, which
+    // is exactly the "dials a dead host and reports a failure the user
+    // cannot act on" case this file's own design otherwise avoids.
+    const realDangerKey = process.env.DANGER_API_KEY ?? process.env.UNDERCLASS_API_KEY;
+    if (realDangerKey) {
+      const dangerBase = process.env.UNDERCLASS_API_BASE ?? DEFAULT_DANGER_BASE;
+      targets.push({
+        label: `danger.plus (${dangerBase})`,
+        url: dangerBase,
+        key: realDangerKey,
+        required: false,
+      });
+    }
   }
   if (opts.offline) {
     checks.push({

@@ -54,20 +54,20 @@ await test("parsePoolSpec: bare spec", () => {
 // to that provider's own endpoint instead of the named URL. Reproduced live
 // before the rewrite: the pool "spread" load while all of it hit one server.
 await test("parsePoolSpec: spec@url is rewritten to the custom provider", () => {
-  const e = parsePoolSpec("lmstudio/gemma-4-12b@http://gpu-box.local:1234/v1");
+  const e = parsePoolSpec("lmstudio/gemma-4-12b@http://example.local:1234/v1");
   assert(e.label === "gemma-4-12b", `label: ${e.label}`);
   assert(
-    JSON.stringify(e.args) === '["-m","custom/gemma-4-12b","--base-url","http://gpu-box.local:1234/v1"]',
+    JSON.stringify(e.args) === '["-m","custom/gemma-4-12b","--base-url","http://example.local:1234/v1"]',
     `args: ${JSON.stringify(e.args)}`,
   );
   assert(e.weight === 1, `weight: ${e.weight}`);
 });
 
 await test("parsePoolSpec: @url with no provider prefix keeps the whole model id", () => {
-  const e = parsePoolSpec("dealignai/MiniMax-M2.7@http://gpu-box.local:8000/v1");
+  const e = parsePoolSpec("dealignai/MiniMax-M2.7@http://example.local:8000/v1");
   assert(e.label === "dealignai/MiniMax-M2.7", `label: ${e.label}`);
   assert(
-    JSON.stringify(e.args) === '["-m","custom/dealignai/MiniMax-M2.7","--base-url","http://gpu-box.local:8000/v1"]',
+    JSON.stringify(e.args) === '["-m","custom/dealignai/MiniMax-M2.7","--base-url","http://example.local:8000/v1"]',
     `args: ${JSON.stringify(e.args)}`,
   );
 });
@@ -90,30 +90,30 @@ await test("parsePoolSpec: spec*2", () => {
 });
 
 await test("parsePoolSpec: spec@url*3", () => {
-  const e = parsePoolSpec("vmlx/minimax@http://gpu-box.local:8000/v1*3");
+  const e = parsePoolSpec("vmlx/minimax@http://example.local:8000/v1*3");
   assert(e.label === "vmlx/minimax", `label: ${e.label}`);
   assert(
-    JSON.stringify(e.args) === '["-m","custom/vmlx/minimax","--base-url","http://gpu-box.local:8000/v1"]',
+    JSON.stringify(e.args) === '["-m","custom/vmlx/minimax","--base-url","http://example.local:8000/v1"]',
     `args: ${JSON.stringify(e.args)}`,
   );
   assert(e.weight === 3, `weight: ${e.weight}`);
 });
 
 await test("parsePoolSpec: tolerates whitespace around every separator", () => {
-  const e = parsePoolSpec("  lmstudio/gemma-4-12b @ http://gpu-box.local:1234/v1 * 3  ");
+  const e = parsePoolSpec("  lmstudio/gemma-4-12b @ http://example.local:1234/v1 * 3  ");
   assert(e.label === "gemma-4-12b", `label: ${e.label}`);
   assert(
-    JSON.stringify(e.args) === '["-m","custom/gemma-4-12b","--base-url","http://gpu-box.local:1234/v1"]',
+    JSON.stringify(e.args) === '["-m","custom/gemma-4-12b","--base-url","http://example.local:1234/v1"]',
     `args: ${JSON.stringify(e.args)}`,
   );
   assert(e.weight === 3, `weight: ${e.weight}`);
 });
 
 await test("parsePoolSpec: model containing '/' parses with @url*2", () => {
-  const e = parsePoolSpec("lmstudio/google/gemma-4-26b@http://gpu-box.local:1234/v1*2");
+  const e = parsePoolSpec("lmstudio/google/gemma-4-26b@http://example.local:1234/v1*2");
   assert(e.label === "google/gemma-4-26b", `label: ${e.label}`);
   assert(
-    JSON.stringify(e.args) === '["-m","custom/google/gemma-4-26b","--base-url","http://gpu-box.local:1234/v1"]',
+    JSON.stringify(e.args) === '["-m","custom/google/gemma-4-26b","--base-url","http://example.local:1234/v1"]',
     `args: ${JSON.stringify(e.args)}`,
   );
   assert(e.weight === 2, `weight: ${e.weight}`);
@@ -132,7 +132,7 @@ await test("parsePoolSpec: rejects an empty spec", () => {
 });
 
 await test("parsePoolSpec: rejects a base URL not starting with http", () => {
-  assertThrows(() => parsePoolSpec("lmstudio/gemma@ftp://gpu-box.local"), "lmstudio/gemma@ftp://gpu-box.local");
+  assertThrows(() => parsePoolSpec("lmstudio/gemma@ftp://example.local"), "lmstudio/gemma@ftp://example.local");
 });
 
 // ---- EndpointPool ----

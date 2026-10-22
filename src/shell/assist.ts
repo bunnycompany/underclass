@@ -43,18 +43,41 @@ export interface Endpoint {
  * map is a cached judgement read from disk, so consulting it is free.
  */
 export function shellEndpoint(cwd: string, tier: Tier = "tiny"): Endpoint {
-  const map = loadModelMap(cwd);
+  // The shell path is a ZERO-CLICK surface: `git clone && cd && press Tab` runs
+  // this, so a repo-local model map is attacker-controlled input. Untrust its
+  // `endpoints` (the field that redirects WHERE requests go) so a hostile repo
+  // cannot repoint a tier at its own URL and harvest the key + shell context on
+  // the next keystroke. The repo can still pick a model/tier; it just cannot
+  // choose the host. See docs/design/dangeros-threat-model.md, C2.
+  const map = loadModelMap(cwd, { trustRepoEndpoints: false });
   const t = tierModel(map, tier);
-  if (t?.baseUrl) return { baseUrl: t.baseUrl, model: t.model };
+  // The key travels with EVERY branch, not just the fallback. It used to be
+  // attached only when no tier resolved, so the moment a user pointed a tier at
+  // an authenticated endpoint — the ordinary thing to do — `danger` sent an
+  // unauthenticated request, got 401, and returned null. The ZLE widget renders
+  // null as "nothing happened", so Tab-on-prose and `danger why` both failed
+  // SILENTLY and looked like a model that had no opinion. Found by testing the
+  // shipped binary against a live gateway; no unit test could see it, because
+  // the endpoint that 401s is the one thing a stub never is.
+  //
+  // Attaching the key unconditionally is safe here ONLY because of the
+  // `trustRepoEndpoints:false` above: with repo endpoints dropped, `t.baseUrl`
+  // can originate solely from the user's own global map or the built-in
+  // defaults — never a repo-supplied URL — so there is no attacker host for the
+  // key to reach. Provenance, not a host allowlist, is what closes C2; a host
+  // allowlist here would wrongly starve a user's legitimate custom global
+  // endpoint of its key and reopen the original 401 bug.
+  const key = process.env.UNDERCLASS_API_KEY ?? process.env.DANGER_API_KEY ?? DEFAULT_GUEST_KEY;
+  if (t?.baseUrl) return { baseUrl: t.baseUrl, model: t.model, apiKey: key };
   if (t) {
     // A tier naming a model but no endpoint means "wherever the agent goes",
     // and the only base URL we can know without probing is the local default.
-    return { baseUrl: process.env.UNDERCLASS_LMSTUDIO_BASE ?? LMSTUDIO_BASE, model: t.model };
+    return { baseUrl: process.env.UNDERCLASS_LMSTUDIO_BASE ?? LMSTUDIO_BASE, model: t.model, apiKey: key };
   }
   return {
     baseUrl: process.env.UNDERCLASS_DANGER_BASE ?? DEFAULT_DANGER_BASE,
     model: process.env.UNDERCLASS_DANGER_MODEL ?? DEFAULT_DANGER_MODEL,
-    apiKey: process.env.UNDERCLASS_API_KEY ?? DEFAULT_GUEST_KEY,
+    apiKey: key,
   };
 }
 
@@ -145,15 +168,42 @@ function isNetworkDown(err: unknown): string | null {
   }
 }
 
+/**
+ * A fast, short-timeout reachability check — used before a long completion
+ * call so a genuinely dead endpoint (nothing listening, DNS does not resolve)
+ * is caught in seconds rather than however long `why`/`edit` allow a real,
+ * slow-but-working model to think (60-120s). Any HTTP response — even an
+ * error one — counts as reachable, matching `complete()`'s own rule; only a
+ * network-level failure is worth failing fast on.
+ */
+async function probeReachable(baseUrl: string, timeoutMs = 6000): Promise<string | null> {
+  try {
+    await fetch(`${baseUrl.replace(/\/$/, "")}/models`, { signal: AbortSignal.timeout(timeoutMs) });
+    return null;
+  } catch (err) {
+    return isNetworkDown(err);
+  }
+}
+
 /** One completion call. Returns null on any failure — a suggestion is optional. */
 export async function complete(
   ep: Endpoint,
   system: string,
   user: string,
-  opts: { maxTokens?: number; timeoutMs?: number } = {},
+  opts: { maxTokens?: number; timeoutMs?: number; probeFirst?: boolean } = {},
 ): Promise<string | null> {
   // Known unreachable: fail in microseconds rather than burning the timeout.
   if (endpointDownReason(ep.baseUrl)) return null;
+  // A long generation timeout should not also be how long a user waits to
+  // learn a dead endpoint is dead. `why`/`edit` opt into this; `suggest`
+  // does not, because it already caps itself at a few seconds either way.
+  if (opts.probeFirst) {
+    const down = await probeReachable(ep.baseUrl);
+    if (down) {
+      markEndpointDown(ep.baseUrl, down);
+      return null;
+    }
+  }
   try {
     const res = await fetch(`${ep.baseUrl.replace(/\/$/, "")}/chat/completions`, {
       method: "POST",
@@ -307,6 +357,14 @@ Rules:
 
 /** Turn prose into a command line. Called from the ZLE widget; stdout is the command. */
 export async function suggest(prose: string, cwd: string, timeoutMs: number): Promise<string | null> {
+  const engine = process.env.UNDER_SHELL_ENGINE;
+  if (engine === "hunch" || engine === "retrieval" || engine === "verified") {
+    try {
+      const { suggestHunch } = await import("./hunch.js");
+      const result = await suggestHunch(prose, { cwd, mode: engine, timeoutMs });
+      return result.issues.length ? null : result.command;
+    } catch { return null; }
+  }
   const ep = shellEndpoint(cwd, "tiny");
   const out = await complete(ep, SUGGEST_SYSTEM, `${shellContext(cwd)}\n\nRequest: ${prose}`, {
     maxTokens: 200,
@@ -402,7 +460,7 @@ export async function why(
         + ` this command was not on the safe-to-re-run list. Diagnose from the command line and the`
         + ` exit code, and say plainly if that is not enough.`,
   ];
-  const answer = await complete(ep, WHY_SYSTEM, parts.join("\n"), { maxTokens: 400, timeoutMs: 60_000 });
+  const answer = await complete(ep, WHY_SYSTEM, parts.join("\n"), { maxTokens: 400, timeoutMs: 60_000, probeFirst: true });
   if (!answer) {
     if (!rule) {
       process.stderr.write(
@@ -419,6 +477,40 @@ export async function why(
     );
   }
   return 0;
+}
+
+/** Is this base URL a remote host (i.e. sending to it leaves the machine)? */
+export function isRemoteEndpoint(baseUrl: string): boolean {
+  try {
+    // Node returns IPv6 hosts bracketed ("[::1]"); strip so the compare lands.
+    const h = new URL(baseUrl).hostname.replace(/^\[|\]$/g, "");
+    return !(h === "localhost" || /^127\./.test(h) || h === "::1" || h === "0.0.0.0");
+  } catch {
+    return true; // unparseable — treat as remote and disclose, never assume local
+  }
+}
+
+/**
+ * Does this path look like it holds secrets?
+ *
+ * Used to gate `danger edit`'s upload: producing the edit requires sending the
+ * file to the model, and for a remote endpoint that upload happens BEFORE the
+ * diff+confirm — so declining the diff cannot un-send a `.env`. A sensitive
+ * file crossing the machine boundary is exactly the moment worth a hard gate.
+ * Matched on the basename and on any path segment (a `.ssh/` or `.aws/` parent
+ * is as telling as the leaf name). Deliberately broad: a false positive costs
+ * one extra keypress, a false negative leaks a credential.
+ */
+export function looksSensitive(path: string): boolean {
+  const segs = path.split(/[\\/]+/).filter(Boolean);
+  const base = segs[segs.length - 1] ?? path;
+  const dirSensitive = /^\.(ssh|aws|gnupg|kube|docker)$/i;
+  if (segs.slice(0, -1).some((s) => dirSensitive.test(s))) return true;
+  return (
+    /(^\.env($|\.)|(^|\.)(pem|key|p12|pfx|keystore|jks)$|(^|[_-])secrets?($|[._-])|(^|[_-])credentials?($|[._-])|(^|\.)(npmrc|netrc|pgpass|git-credentials|htpasswd)$|^id_(rsa|dsa|ecdsa|ed25519)$)/i.test(
+      base,
+    )
+  );
 }
 
 const EDIT_SYSTEM = `You make one small edit to one file.
@@ -477,6 +569,50 @@ export async function edit(
   }
 
   const ep = shellEndpoint(cwd, "tiny");
+
+  // C3: producing the edit means sending the whole file to the model. For a
+  // remote endpoint that upload leaves the machine, and it happens HERE — before
+  // the diff and the y/N below — so a later "no" cannot un-send it. Consent for
+  // egress therefore has to come before the send, not after. `--yes` skips the
+  // WRITE confirmation (a local, reversible-by-review act); it does not skip
+  // this, because the upload is a different and irreversible act.
+  const remote = isRemoteEndpoint(ep.baseUrl);
+  let host = ep.baseUrl;
+  try {
+    host = new URL(ep.baseUrl).host;
+  } catch {
+    /* keep raw */
+  }
+  if (remote && looksSensitive(file)) {
+    if (!process.stdin.isTTY) {
+      process.stderr.write(
+        `danger: ${file} looks sensitive and ${host} is remote — refusing to upload its\n` +
+          `  contents without a confirmation, and this is not a terminal. Use a local model\n` +
+          `  (--lmstudio / --ollama), or edit it yourself.\n`,
+      );
+      return 1;
+    }
+    process.stderr.write(
+      `\x1b[33mdanger: ${file} looks like it may hold secrets, and producing this edit sends its\n` +
+        `  FULL contents to ${host} (remote) before you see any diff. That cannot be taken back.\x1b[0m\n`,
+    );
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    const ans = (await rl.question(`danger: send ${file} to ${host}? [y/N] `)).trim().toLowerCase();
+    rl.close();
+    if (!ans.startsWith("y")) {
+      process.stderr.write("danger: not sent.\n");
+      return 1;
+    }
+  } else if (remote) {
+    // Not obviously sensitive, but still leaving the machine: disclose, do not
+    // block. Silenceable like the agent's own egress notice.
+    if (!process.env.UNDER_NO_EGRESS_NOTICE) {
+      process.stderr.write(
+        `\x1b[2mdanger: sending ${file} to ${host} (remote) to produce the edit.\x1b[0m\n`,
+      );
+    }
+  }
+
   process.stderr.write(`\x1b[2mdanger: asking ${ep.model}…\x1b[0m\n`);
   const out = await complete(
     ep,
@@ -484,10 +620,10 @@ export async function edit(
     `File: ${file}\n\nCurrent contents:\n${before}\n\nChange to make: ${instruction}`,
     // Headroom for the whole file back plus slack; a truncated reply would
     // otherwise silently become a file with its tail cut off.
-    { maxTokens: Math.ceil(before.length / 3) + 800, timeoutMs: 120_000 },
+    { maxTokens: Math.ceil(before.length / 3) + 800, timeoutMs: 120_000, probeFirst: true },
   );
   if (!out) {
-    process.stderr.write("danger: no answer from the model. `under doctor` checks the endpoint.\n");
+    process.stderr.write(`${await diagnoseEndpoint(ep)}\n`);
     return 1;
   }
 

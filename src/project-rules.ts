@@ -36,7 +36,7 @@ interface Ctx {
   dirs: string[];
 }
 
-function makeCtx(root: string): Ctx {
+export function makeCtx(root: string): Ctx {
   const has = (p: string) => existsSync(join(root, p));
   const read = (p: string) => {
     try {
@@ -237,6 +237,82 @@ const RULES: Rule[] = [
     };
   },
 ];
+
+/**
+ * A runnable verify command for this project, if one exists — the machine-usable
+ * counterpart to the `no-test-command` rule above. That rule produces a
+ * `Finding` for a human to read; this returns an actual command a caller can
+ * execute, for gates that need to run something rather than just warn about its
+ * absence (e.g. `under workflow`'s `requiresVerify` scripts).
+ *
+ * Node only for now: prefers a real `npm test` (same "no test specified"
+ * placeholder check the `no-test-command` rule uses), falling back to chaining
+ * whichever of `typecheck`/`build`/`test` are actually defined when there's no
+ * single combined script. Deliberately conservative — returning a command that
+ * doesn't actually verify anything is worse than returning null and telling the
+ * caller no verification is available.
+ */
+export function discoverVerifyCommand(root: string): string | null {
+  const c = makeCtx(root);
+  const pkg = c.json("package.json");
+  const scripts = pkg?.scripts as Record<string, unknown> | undefined;
+  if (!scripts) return null;
+  const real = (name: string): string | null => {
+    const s = scripts[name];
+    return typeof s === "string" && s.trim() && !/no test specified/i.test(s) ? name : null;
+  };
+  if (real("test")) return "npm test";
+  const chain = [real("typecheck"), real("build"), real("test")].filter((n): n is string => n !== null);
+  return chain.length ? chain.map((n) => `npm run ${n}`).join(" && ") : null;
+}
+
+export interface VerifySmokeResult {
+  ok: boolean;
+  /** Combined stdout+stderr on failure, truncated — enough for a human to see the real error. */
+  output: string;
+  ms: number;
+}
+
+/**
+ * Actually run the verify command once, for real, against the tree as it
+ * stands right now — before committing an unattended run to a gate that
+ * might reject every single checkpoint for a reason no agent could ever fix.
+ *
+ * discoverVerifyCommand() (or an explicit --verify) only proves a command
+ * STRING exists; this proves it RUNS. Live-caught: an 18-track overnight
+ * workflow burned ~3 hours across every track before any of them could
+ * settle, because the verify command (a real Gradle build) failed on a
+ * JDK/Gradle version mismatch that had nothing to do with any agent's work
+ * — `./gradlew :app:testDebugUnitTest` failed identically run standalone,
+ * zero agents involved, in 5 seconds. A 5-second check up front would have
+ * refused the run before it started instead of after it finished.
+ *
+ * Deliberately no dry-run-flag guessing: verify commands are arbitrary user
+ * strings (`npm test`, `pytest`, `./gradlew ...`, anything), and assuming
+ * any one flag convention would be wrong for most of them. Paying the real
+ * cost once, up front, is small next to paying it N times inside a fan-out
+ * that was doomed before the first agent started.
+ */
+export async function smokeTestVerifyCommand(
+  command: string,
+  cwd: string,
+  timeoutMs = 300_000,
+): Promise<VerifySmokeResult> {
+  const { exec } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const execAsync = promisify(exec);
+  const start = Date.now();
+  try {
+    await execAsync(command, { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
+    return { ok: true, output: "", ms: Date.now() - start };
+  } catch (err) {
+    const e = err as { stdout?: string; stderr?: string; message?: string; killed?: boolean };
+    const output = e.killed
+      ? `(killed after ${Math.round(timeoutMs / 1000)}s — the verify command did not finish; raise the timeout or fix the command)`
+      : String(e.stdout || e.stderr || e.message || err).slice(0, 4000);
+    return { ok: false, output, ms: Date.now() - start };
+  }
+}
 
 export function inspectProject(root: string): Finding[] {
   const c = makeCtx(root);

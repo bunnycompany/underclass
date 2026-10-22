@@ -50,13 +50,11 @@ function pluginSource(): string | null {
 /**
  * Write the plugin and its generated rule table into ~/.underclass/shell.
  *
- * Copied rather than sourced in place so an npm upgrade cannot change the code
- * your shell runs at startup without you re-running `danger init` — a package
- * update that silently rewrites everyone's shell hooks is how a convenience
- * becomes an incident.
+ * Copied rather than sourced from the package so shell startup stays available
+ * during an npm upgrade. Explicit init/setup and eligible global postinstall
+ * refresh these managed files; UNDER_NO_SETUP=1 skips automatic setup.
  */
-export function stageAssets(): { plugin: string; rules: string } {
-  const dir = shellDir();
+export function stageAssets(dir = shellDir()): { plugin: string; rules: string } {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
 
   const src = pluginSource();
@@ -66,7 +64,7 @@ export function stageAssets(): { plugin: string; rules: string } {
 
   const rules = join(dir, "danger-rules.zsh");
   writeFileSync(rules, emitZshRules(), { mode: 0o600 });
-  stageBinShim();
+  stageBinShim(dir);
   return { plugin, rules };
 }
 
@@ -87,8 +85,8 @@ export function stageAssets(): { plugin: string; rules: string } {
  * is a .js file that needs `node` in front of it, and because this pins the
  * interpreter that is actually running now.
  */
-export function stageBinShim(): string {
-  const dir = join(shellDir(), "bin");
+export function stageBinShim(stagedShellDir = shellDir()): string {
+  const dir = join(stagedShellDir, "bin");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const entry = fileURLToPath(new URL("../danger.js", import.meta.url));
   const shim = join(dir, "danger");
@@ -152,6 +150,7 @@ export DANGER_REAL_ZDOTDIR
 export function stageLoginStub(): string {
   const stub = join(shellDir(), "danger-shell");
   const zsh = whichZsh();
+  if (!zsh) throw new Error(NO_ZSH_MESSAGE);
   writeFileSync(
     stub,
     `#!/bin/sh
@@ -186,16 +185,33 @@ esac
   return stub;
 }
 
-function whichZsh(): string {
+/**
+ * Returns null, never a guessed path, when zsh genuinely cannot be found —
+ * on a stock Linux container or a minimal CI image, for instance, where
+ * zsh is not preinstalled. The two callers used to get a hardcoded
+ * "/bin/zsh" fallback here even on total failure: `subshell()` then
+ * spawned a path that does not exist and silently exited 1 with zero
+ * output, and `stageLoginStub()` baked the same fake path into a
+ * generated `chsh` target — which does not fail loudly, it fails by
+ * locking the next login into a shell that execs nothing.
+ */
+function whichZsh(): string | null {
   for (const c of [process.env.SHELL, "/bin/zsh", "/usr/local/bin/zsh", "/opt/homebrew/bin/zsh"]) {
     if (c && c.endsWith("zsh") && existsSync(c)) return c;
   }
   try {
-    return execFileSync("command", ["-v", "zsh"], { encoding: "utf8", shell: "/bin/sh" }).trim() || "/bin/zsh";
+    const found = execFileSync("command", ["-v", "zsh"], { encoding: "utf8", shell: "/bin/sh" }).trim();
+    return found || null;
   } catch {
-    return "/bin/zsh";
+    return null;
   }
 }
+
+const NO_ZSH_MESSAGE =
+  "zsh not found on this machine (checked $SHELL, /bin/zsh, /usr/local/bin/zsh, /opt/homebrew/bin/zsh, " +
+  "and `command -v zsh`). danger's shell integration is zsh-only — install zsh first " +
+  "(Debian/Ubuntu: `apt install zsh`; Fedora: `dnf install zsh`; Alpine: `apk add zsh`; " +
+  "macOS ships it already, so this is unexpected there — check PATH).";
 
 function rcPath(): string {
   const zdot = process.env.ZDOTDIR;
@@ -233,12 +249,12 @@ export function init(opts: { loginShell?: boolean } = {}): InitResult {
   let action: InitResult["action"];
   if (existing.includes(MARKER_START)) {
     const before = existing;
-    const next = existing.replace(
-      new RegExp(`${escapeRe(MARKER_START)}[\\s\\S]*?${escapeRe(MARKER_END)}`),
-      block,
-    );
+    const next = existing.replace(blockRe(), block);
     action = next === before ? "already-present" : "updated";
-    if (action === "updated") writeFileSync(rc, next, "utf8");
+    if (action === "updated") {
+      backupRc(rc, before);
+      writeFileSync(rc, next, "utf8");
+    }
   } else {
     // The plugin must come after the user's own config and after any framework,
     // so appending is correct — and is also why we do not offer to insert it
@@ -257,17 +273,67 @@ export function init(opts: { loginShell?: boolean } = {}): InitResult {
 }
 
 /** Remove the block. Leaves the staged files, which are inert without it. */
-export function uninstall(): { rc: string; removed: boolean } {
+export function uninstall(): { rc: string; removed: boolean; unpaired?: boolean; backup?: string } {
   const rc = rcPath();
   if (!existsSync(rc)) return { rc, removed: false };
   const before = readFileSync(rc, "utf8");
+  const S = escapeRe(MARKER_START);
   const after = before.replace(
-    new RegExp(`\\n?${escapeRe(MARKER_START)}[\\s\\S]*?${escapeRe(MARKER_END)}\\n?`, "g"),
+    new RegExp(`\\n?${S}(?:(?!${S})[\\s\\S])*?${escapeRe(MARKER_END)}\\n?`, "g"),
     "\n",
   );
-  if (after === before) return { rc, removed: false };
+  // An unpaired marker survives the removal above by design — it is not a
+  // block, and guessing where it ends is what destroyed 9 lines of config.
+  const unpaired = unpairedMarker(after);
+  if (after === before) return { rc, removed: false, ...(unpaired ? { unpaired: true } : {}) };
+  const backup = backupRc(rc, before);
   writeFileSync(rc, after, "utf8");
-  return { rc, removed: true };
+  return { rc, removed: true, ...(unpaired ? { unpaired: true } : {}), ...(backup ? { backup } : {}) };
+}
+
+/**
+ * A block regex that CANNOT cross a second START marker.
+ *
+ * The old pattern was `START[\s\S]*?END` — lazy, but with nothing stopping it
+ * from stepping over an earlier orphaned START and swallowing everything up to
+ * the next END. Executed against a realistic rc file, that deleted 9 of 10
+ * lines including OPENAI_API_KEY, AWS_PROFILE, `source ~/.work-secrets.zsh` and
+ * a deploy alias — and reported success, with no backup written.
+ *
+ * `(?:(?!START)[\s\S])*?` refuses to consume a second START, so the match can
+ * only ever span ONE block. An orphaned marker is then left alone and reported
+ * (see unpairedMarker) rather than silently eating the config between it and
+ * the next block.
+ */
+function blockRe(flags = ""): RegExp {
+  const S = escapeRe(MARKER_START);
+  return new RegExp(`${S}(?:(?!${S})[\\s\\S])*?${escapeRe(MARKER_END)}`, flags);
+}
+
+/**
+ * True when the rc file has START and END markers that do not pair up — the
+ * shape a hand-edit or an interrupted write leaves behind.
+ *
+ * This is reported instead of guessed at, because both of the old answers were
+ * lies in the same direction: `init` said "already-present" and `uninstall`
+ * said "nothing to remove", while the orphaned block kept sourcing the plugin
+ * on every shell start. Whatever we do, the user should be told.
+ */
+function unpairedMarker(text: string): boolean {
+  const starts = text.split(MARKER_START).length - 1;
+  const ends = text.split(MARKER_END).length - 1;
+  return starts !== ends;
+}
+
+/** Copy the rc file aside before touching it. Best effort, never fatal. */
+function backupRc(rc: string, contents: string): string | undefined {
+  try {
+    const dest = `${rc}.danger-backup`;
+    writeFileSync(dest, contents, "utf8");
+    return dest;
+  } catch {
+    return undefined;
+  }
 }
 
 function escapeRe(s: string): string {
@@ -283,9 +349,13 @@ function escapeRe(s: string): string {
  * to get work done in.
  */
 export function subshell(): number {
+  const zsh = whichZsh();
+  if (!zsh) {
+    console.error(`danger: ${NO_ZSH_MESSAGE}`);
+    return 1;
+  }
   stageAssets();
   const zdot = stageZdotdir();
-  const zsh = whichZsh();
   const binDir = stageBinShim();
   // Inherited stdio, because an interactive shell needs the real terminal: a
   // piped one has no tty and therefore no ZLE, which is the feature being

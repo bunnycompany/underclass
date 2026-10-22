@@ -1,5 +1,20 @@
 import { execFileSync } from "node:child_process";
 
+/** A fallback-capable tier resolver is not evidence of an opted-in planner.
+ * Workflow children already have their own self-contained plan/step prompts. */
+export function shouldPlanTask(options: {
+  hasPrompt: boolean;
+  hasTarget: boolean;
+  explicit?: boolean;
+  hasPlanningTier: boolean;
+  routedTier?: string;
+  inWorkflow: boolean;
+}): boolean {
+  if (!options.hasPrompt || !options.hasTarget || options.explicit === false) return false;
+  if (options.explicit === true) return true;
+  return options.hasPlanningTier && options.routedTier === "thinking" && !options.inWorkflow;
+}
+
 /**
  * Planning tier — the insight/execution split.
  *
@@ -52,6 +67,10 @@ NEVER emit an investigation step. "Read X to understand it", "examine the struct
 code", "analyse the current implementation" and "locate the bug" are all forbidden: the executor
 reads files on its own initiative, so a step like that costs a planning round trip and decides
 nothing. Every step must change something or verify something. If you cannot say what to change
+Every "file" you name MUST appear in the Repository listing above, exactly as written there. If the
+listing does not contain the file you want, name the closest one that IS listed, or write the step
+against the directory and say what to look for — never invent a path. A step naming a file that does
+not exist costs the executor a dozen turns hunting for it, and turns are the entire cost of a run.
 without reading the file, you were given enough context to try anyway — make your best concrete
 call and note the assumption in "notes".
 
@@ -68,10 +87,30 @@ function repoContext(cwd: string): string {
       return "";
     }
   };
-  const tree = run("git", ["ls-files"]);
+  // git first — it already excludes build output and respects .gitignore.
+  let tree = run("git", ["ls-files"]);
+  let source = "tracked";
+  if (!tree) {
+    // NOT a git repo: a scratch folder, a fresh project, an unpacked tarball.
+    // This used to yield NO listing at all, so the planner guessed filenames —
+    // measured: it planned edits to "subtotal.js" in a directory whose only
+    // file was "cart.js", and the executor burned ~20 turns hunting for it.
+    // Turns are the cost (tokensIn = 3,187 + 4,778 x toolCalls), so a blind
+    // planner is not merely unhelpful, it is the most expensive thing the
+    // planning tier can do.
+    tree = run("find", [
+      ".", "-type", "f",
+      "-not", "-path", "./node_modules/*", "-not", "-path", "./.git/*",
+      "-not", "-path", "./dist/*", "-not", "-path", "./build/*",
+      "-not", "-path", "./.next/*", "-not", "-path", "./target/*",
+      "-not", "-path", "./__pycache__/*",
+    ]);
+    source = "on disk, no git";
+  }
   if (tree) {
-    const files = tree.split("\n").slice(0, 200);
-    bits.push(`Files (${tree.split("\n").length} tracked, first ${files.length}):\n${files.join("\n")}`);
+    const all = tree.split("\n").filter(Boolean);
+    const files = all.slice(0, 200);
+    bits.push(`Files (${all.length} ${source}, first ${files.length}):\n${files.join("\n")}`);
   }
   const status = run("git", ["status", "--porcelain"]);
   if (status) bits.push(`Uncommitted changes:\n${status.slice(0, 800)}`);

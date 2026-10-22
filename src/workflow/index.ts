@@ -12,7 +12,7 @@ export { extractMeta, toFunctionBody } from "./script.js";
 export { listWorkflows, resolveWorkflow, type WorkflowListing } from "./resolve.js";
 export { EndpointPool, parsePoolSpec, type PoolEntry } from "./pool.js";
 export { answerContract, coerceToSchema, jsonCandidates, validateAgainst } from "./json.js";
-export { MUTATING_TOOLS, READ_ONLY_TOOLS } from "./agent.js";
+export { MUTATING_TOOLS, READ_ONLY_TOOLS, isTransientError } from "./agent.js";
 export * from "./types.js";
 
 /** Unique enough for a branch name and a filename, and sorts by time. */
@@ -78,6 +78,9 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<WorkflowReport
     ...(o.stallSec ? { defaultStallSec: o.stallSec } : {}),
     ...(o.usage ? { usage: o.usage } : {}),
     ...(o.pool?.length ? { pool: new EndpointPool(o.pool) } : {}),
+    ...(o.fallbackModels?.length ? { fallbackModels: o.fallbackModels } : {}),
+    ...(o.transientRetries !== undefined ? { transientRetries: o.transientRetries } : {}),
+    ...(o.transientBackoffMs !== undefined ? { transientBackoffMs: o.transientBackoffMs } : {}),
   };
 
   const runtime = new WorkflowRuntime({
@@ -101,9 +104,8 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<WorkflowReport
   // The script is done, its agents may not be: one launched without an await
   // would otherwise outlive this call and strand a worktree behind the report.
   await runtime.drain();
-  // A ceiling that fired inside parallel()/pipeline() was swallowed there.
-  // Surfacing it is the difference between "here is your result" and "this run
-  // was cut short and what you are holding is partial".
+  // Explicit fail() preserves the script's partial value, but must still set
+  // report.error for CLI exit status. Also surface swallowed runtime ceilings.
   error ??= runtime.fatal ?? undefined;
 
   // `git worktree remove` reclaims the leaf it created but not the per-run
@@ -130,7 +132,10 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<WorkflowReport
     ms: Date.now() - startedAt,
     tokensIn: agents.reduce((n, r) => n + r.tokensIn, 0),
     tokensOut: agents.reduce((n, r) => n + r.tokensOut, 0),
-    branches: agents.filter((r) => r.branch).map((r) => r.branch!),
+    // Deduped: a pinned-worktree run reports the SAME branch from every step,
+    // and tonight's 14-step run printed it 15 times in a row — a list of
+    // branches to review, not a list of steps.
+    branches: [...new Set(agents.filter((r) => r.branch).map((r) => r.branch!))],
     ...(error ? { error } : {}),
   };
 }
